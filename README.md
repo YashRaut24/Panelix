@@ -23,3 +23,15 @@ The terminal flow asks questions, evaluates each answer with the technical and H
 The answer workflow asks a focused follow-up when the technical score is 2 or lower. A technical score of 4 or higher together with an average HR score of 4 or higher raises interview difficulty by one level. Sessions default to 10 answered questions; reaching the limit returns a report-ready result without another question.
 
 The session API provides `POST /api/sessions` to create a session, `POST /api/sessions/{id}/answer` to submit an answer, `POST /api/sessions/{id}/finish` to generate and save the Coach report, `GET /api/sessions/{id}/report` to retrieve it, and `GET /api/sessions` to list sessions. Session creation accepts a role, difficulty, question limit, and rubric name (`backend_intern` by default).
+
+## Frontend
+
+The React + TypeScript frontend uses Vite, Axios for HTTP requests, and Recharts for data visualizations. From the repository root, install dependencies and start the development server with:
+
+```powershell
+cd client
+npm install
+npm run dev
+```
+
+Run `npm run build` in `client` to type-check and create a production build.
