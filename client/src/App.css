@@ -769,6 +769,284 @@
   margin-top: 17px;
 }
 
+.report-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 25px;
+}
+
+.report-heading {
+  padding-bottom: 19px;
+  border-bottom: 1px solid var(--line);
+}
+
+.report-heading h2 {
+  margin: 0;
+  color: var(--ink);
+  font-family: 'DM Serif Display', Georgia, serif;
+  font-size: 34px;
+  font-weight: 400;
+  letter-spacing: -0.5px;
+  line-height: 1.16;
+}
+
+.report-heading .card-subtitle {
+  margin: 8px 0 0;
+}
+
+.report-section {
+  min-width: 0;
+}
+
+.report-section h3,
+.report-section-heading h3 {
+  margin: 0;
+  color: #34493e;
+  font-family: 'DM Serif Display', Georgia, serif;
+  font-size: 21px;
+  font-weight: 400;
+  letter-spacing: -0.2px;
+}
+
+.report-section-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 13px;
+}
+
+.report-section-heading .card-kicker {
+  margin-bottom: 5px;
+}
+
+.score-scale {
+  margin-bottom: 3px;
+  color: #97a198;
+  font-size: 9px;
+}
+
+.score-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.score-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 11px;
+  border: 1px solid #e8ece6;
+  border-radius: 6px;
+  background: #fbfcfa;
+}
+
+.score-label {
+  color: #6d7d71;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.score-card strong {
+  margin-top: 8px;
+  color: var(--green);
+  font-family: 'DM Serif Display', Georgia, serif;
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.score-description {
+  min-height: 24px;
+  margin-top: 5px;
+  color: #9aa39c;
+  font-size: 8px;
+  line-height: 1.4;
+}
+
+.score-meter {
+  height: 4px;
+  overflow: hidden;
+  margin-top: 9px;
+  border-radius: 4px;
+  background: #e8eee8;
+}
+
+.score-meter > span {
+  height: 100%;
+  display: block;
+  border-radius: inherit;
+  background: #6b947a;
+}
+
+.report-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 11px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.report-list li {
+  position: relative;
+  padding-left: 20px;
+  color: #66746a;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.report-list li::before {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: #649177;
+  font-weight: 700;
+}
+
+.strengths-list li::before {
+  content: '+';
+}
+
+.weaknesses-list li::before {
+  content: '↗';
+  font-size: 10px;
+}
+
+.ideal-answer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 11px;
+}
+
+.ideal-answer {
+  overflow: hidden;
+  border: 1px solid #e8ece6;
+  border-radius: 5px;
+  background: #fff;
+}
+
+.ideal-answer summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  color: #4a5d51;
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  list-style: none;
+}
+
+.ideal-answer summary::-webkit-details-marker {
+  display: none;
+}
+
+.ideal-answer summary::after {
+  content: '+';
+  margin-left: auto;
+  color: #72917c;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.ideal-answer[open] summary::after {
+  content: '−';
+}
+
+.answer-number {
+  flex: 0 0 auto;
+  color: #89a391;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.ideal-answer > p {
+  margin: 0;
+  padding: 0 13px 14px 39px;
+  color: #6d7a70;
+  font-size: 10px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.practice-section {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.practice-section > .card-kicker {
+  margin-bottom: 6px;
+}
+
+.practice-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 17px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.practice-day {
+  position: relative;
+  display: grid;
+  grid-template-columns: 50px minmax(0, 1fr);
+  gap: 12px;
+  padding: 0 0 19px;
+}
+
+.practice-day:not(:last-child)::before {
+  position: absolute;
+  top: 19px;
+  bottom: -1px;
+  left: 17px;
+  width: 1px;
+  content: '';
+  background: #dce6dd;
+}
+
+.practice-day-number {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+  border: 1px solid #dce8df;
+  border-radius: 50%;
+  color: #547762;
+  background: #f2f6f1;
+  font-size: 8px;
+  font-weight: 700;
+}
+
+.practice-day h4 {
+  margin: 2px 0 4px;
+  color: #4a5c50;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.practice-day p {
+  margin: 0;
+  color: #78837b;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.report-button {
+  min-height: 48px;
+  margin-top: 18px;
+  cursor: pointer;
+}
+
+.report-button:disabled {
+  cursor: wait;
+}
+
 .page-footer {
   min-height: 57px;
   display: flex;

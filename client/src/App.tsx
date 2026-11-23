@@ -55,6 +55,14 @@ type ChatMessage = {
   evaluation?: AnswerEvaluation
 }
 
+type CoachReport = {
+  overall_score: number
+  strengths: string[]
+  weaknesses: string[]
+  ideal_answers: { question: string; answer: string }[]
+  seven_day_plan: { day: number; focus: string; action: string }[]
+}
+
 function getErrorMessage(error: unknown): string {
   if (axios.isAxiosError<{ detail?: string }>(error)) {
     return error.response?.data.detail ?? 'Your request could not be completed. Please try again.'
@@ -74,6 +82,8 @@ function App() {
   const [answer, setAnswer] = useState('')
   const [answeredCount, setAnsweredCount] = useState(0)
   const [complete, setComplete] = useState(false)
+  const [report, setReport] = useState<CoachReport | null>(null)
+  const [reportLoading, setReportLoading] = useState(false)
   const chatEndRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -97,6 +107,7 @@ function App() {
       setMessages(response.data.transcript)
       setAnsweredCount(response.data.question_count)
       setComplete(false)
+      setReport(null)
       setAnswer('')
     } catch (requestError: unknown) {
       setError(getErrorMessage(requestError))
@@ -138,18 +149,49 @@ function App() {
     }
   }
 
+  async function handleFinishInterview() {
+    if (!session || reportLoading) return
+
+    setReportLoading(true)
+    setError('')
+    try {
+      const response = await axios.post<{ id: string; report: CoachReport }>(
+        `/api/sessions/${session.id}/finish`,
+      )
+      setReport(response.data.report)
+    } catch (requestError: unknown) {
+      setError(getErrorMessage(requestError))
+    } finally {
+      setReportLoading(false)
+    }
+  }
+
   function resetInterview() {
     setSession(null)
     setMessages([])
     setAnswer('')
     setAnsweredCount(0)
     setComplete(false)
+    setReport(null)
+    setReportLoading(false)
     setError('')
   }
 
   const selectedDifficulty = difficulties.find((option) => option.value === difficulty)
   const currentQuestion = messages.filter((message) => message.role === 'interviewer').length
   const currentInterviewerMessage = [...messages].reverse().find((message) => message.role === 'interviewer')
+  const evaluations = messages.flatMap((message) => message.evaluation ? [message.evaluation] : [])
+  const technicalAverage = evaluations.length
+    ? evaluations.reduce((total, evaluation) => total + evaluation.technical_evaluation.score, 0) / evaluations.length
+    : null
+  const communicationAverage = evaluations.length
+    ? evaluations.reduce((total, evaluation) => (
+      total
+      + evaluation.hr_evaluation.structure_score
+      + evaluation.hr_evaluation.clarity_score
+      + evaluation.hr_evaluation.confidence_score
+    ), 0) / (evaluations.length * 3)
+    : null
 
   return (
     <main className="page-shell">
@@ -174,7 +216,7 @@ function App() {
             <span className="step-connector" aria-hidden="true" />
             <div className={`step-item${session ? ' active' : ''}`}><span className="step-number">02</span><span>Find your rhythm</span></div>
             <span className="step-connector" aria-hidden="true" />
-            <div className="step-item"><span className="step-number">03</span><span>Grow with insight</span></div>
+            <div className={`step-item${report ? ' active' : ''}`}><span className="step-number">03</span><span>Grow with insight</span></div>
           </div>
           <div className="quote-card">
             <span className="quote-mark" aria-hidden="true">“</span>
@@ -184,7 +226,102 @@ function App() {
         </div>
 
         <div className="form-card">
-          {session ? (
+          {session && report ? (
+            <div className="report-panel">
+              <div className="report-heading">
+                <p className="card-kicker">YOUR INTERVIEW REPORT</p>
+                <h2>A little progress<br />goes a long way.</h2>
+                <p className="card-subtitle">{session.role} · {answeredCount} {answeredCount === 1 ? 'question' : 'questions'}</p>
+              </div>
+
+              <section className="report-score-section" aria-labelledby="score-heading">
+                <div className="report-section-heading">
+                  <div>
+                    <p className="card-kicker">THE BIG PICTURE</p>
+                    <h3 id="score-heading">Your scores</h3>
+                  </div>
+                  <span className="score-scale">Out of 5</span>
+                </div>
+                <div className="score-grid">
+                  {[
+                    { label: 'Overall', score: report.overall_score, description: 'Coach score' },
+                    { label: 'Technical', score: technicalAverage, description: 'Average answer score' },
+                    { label: 'Communication', score: communicationAverage, description: 'Structure, clarity, confidence' },
+                  ].map((item) => (
+                    <div className="score-card" key={item.label}>
+                      <span className="score-label">{item.label}</span>
+                      <strong>{item.score === null ? '—' : item.score.toFixed(1)}</strong>
+                      <span className="score-description">{item.description}</span>
+                      <span
+                        className="score-meter"
+                        role="meter"
+                        aria-label={`${item.label} score`}
+                        aria-valuemin={0}
+                        aria-valuemax={5}
+                        aria-valuenow={item.score ?? 0}
+                      >
+                        <span style={{ width: `${((item.score ?? 0) / 5) * 100}%` }} />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <section className="report-section" aria-labelledby="strengths-heading">
+                <h3 id="strengths-heading">What went well</h3>
+                <ul className="report-list strengths-list">
+                  {report.strengths.map((strength) => <li key={strength}>{strength}</li>)}
+                </ul>
+              </section>
+
+              <section className="report-section" aria-labelledby="weaknesses-heading">
+                <h3 id="weaknesses-heading">Room to grow</h3>
+                <ul className="report-list weaknesses-list">
+                  {report.weaknesses.map((weakness) => <li key={weakness}>{weakness}</li>)}
+                </ul>
+              </section>
+
+              <section className="report-section" aria-labelledby="ideal-answers-heading">
+                <div className="report-section-heading">
+                  <div>
+                    <p className="card-kicker">LEARN BY EXAMPLE</p>
+                    <h3 id="ideal-answers-heading">Ideal answers</h3>
+                  </div>
+                </div>
+                <div className="ideal-answer-list">
+                  {report.ideal_answers.map((item, index) => (
+                    <details className="ideal-answer" key={`${item.question}-${index}`}>
+                      <summary>
+                        <span className="answer-number">{String(index + 1).padStart(2, '0')}</span>
+                        {item.question}
+                      </summary>
+                      <p>{item.answer}</p>
+                    </details>
+                  ))}
+                </div>
+              </section>
+
+              <section className="report-section practice-section" aria-labelledby="practice-heading">
+                <p className="card-kicker">SMALL STEPS, REAL MOMENTUM</p>
+                <h3 id="practice-heading">Your 7-day practice plan</h3>
+                <ol className="practice-plan">
+                  {report.seven_day_plan.map((item) => (
+                    <li className="practice-day" key={item.day}>
+                      <span className="practice-day-number">DAY {item.day}</span>
+                      <div>
+                        <h4>{item.focus}</h4>
+                        <p>{item.action}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+
+              <button className="text-button restart-button" type="button" onClick={resetInterview}>
+                Set up another interview <span aria-hidden="true">↗</span>
+              </button>
+            </div>
+          ) : session ? (
             <div className="chat-panel">
               <div className="chat-heading">
                 <div>
@@ -240,7 +377,7 @@ function App() {
                 )}
                 {complete && (
                   <p className="chat-complete-note" role="status">
-                    You answered {answeredCount} {answeredCount === 1 ? 'question' : 'questions'}. Your interview report is ready to be generated.
+                    You answered {answeredCount} {answeredCount === 1 ? 'question' : 'questions'}. Your interview report is ready.
                   </p>
                 )}
                 <div ref={chatEndRef} />
@@ -249,8 +386,14 @@ function App() {
               {error && <p className="error-message chat-error" role="alert">{error}</p>}
 
               {complete ? (
-                <button className="text-button restart-button" type="button" onClick={resetInterview}>
-                  Set up another interview <span aria-hidden="true">↗</span>
+                <button
+                  className="submit-button report-button"
+                  type="button"
+                  onClick={handleFinishInterview}
+                  disabled={reportLoading}
+                >
+                  <span>{reportLoading ? 'Creating your report…' : 'View your report'}</span>
+                  {!reportLoading && <span className="button-arrow" aria-hidden="true">↗</span>}
                 </button>
               ) : (
                 <form className="answer-form" onSubmit={handleAnswerSubmit}>
