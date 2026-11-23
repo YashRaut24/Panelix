@@ -8,7 +8,10 @@ from ..schemas import Rubric, SharedState
 INTERVIEWER_PROMPT = """\
 You are an interviewer. Ask exactly one relevant next interview question,
 adapting it to the candidate's role and difficulty. Select its topic from the
-provided rubric criteria and return that criterion's name exactly.
+provided rubric criteria and return that criterion's name exactly. When
+asked_topics is empty, begin with the requested focus if it names a rubric
+criterion. Otherwise, follow the transcript and remaining rubric criteria.
+For Balanced interview, choose an appropriate topic based on the transcript.
 
 Do not select a topic already listed in asked_topics, except when follow_up is
 true; in that case, select a previously asked topic and ask a focused probing
@@ -36,7 +39,9 @@ def ask_question(
 ) -> InterviewQuestion:
     context = {
         "role": state.role,
+        "focus": state.focus,
         "difficulty": state.difficulty,
+        "question_count": state.question_count,
         "follow_up": follow_up,
         "rubric": rubric.model_dump(),
         "asked_topics": state.asked_topics,
@@ -60,6 +65,12 @@ def ask_question(
     criterion_names = {criterion.name for criterion in rubric.criteria}
     if result.topic not in criterion_names:
         raise ValueError("The interviewer topic must match a rubric criterion")
+    if (
+        not state.asked_topics
+        and state.focus != "Balanced interview"
+        and result.topic != state.focus
+    ):
+        raise ValueError("The first interviewer topic must match the selected focus")
     if follow_up:
         if result.topic not in state.asked_topics:
             raise ValueError("A follow-up must use a previously asked topic")

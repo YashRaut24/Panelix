@@ -84,18 +84,26 @@ class SessionRoutesTests(unittest.TestCase):
         db.client.close()
 
     def test_create_answer_finish_get_report_and_list(self) -> None:
-        with patch(
-            "server.routes.ask_question",
-            return_value=InterviewQuestion(
+        def create_focused_question(
+            state: object,
+            rubric: object,
+        ) -> InterviewQuestion:
+            self.assertEqual(state.focus, "API and HTTP fundamentals")
+            return InterviewQuestion(
                 question="What is an API?",
                 topic="API and HTTP fundamentals",
-            ),
-        ) as ask_question:
+            )
+
+        with patch(
+            "server.routes.ask_question",
+            side_effect=create_focused_question,
+        ):
             create_response = self.client.post(
                 "/api/sessions",
                 json={
                     "role": "backend intern",
                     "max_questions": 2,
+                    "focus": "API and HTTP fundamentals",
                 },
             )
         self.assertEqual(create_response.status_code, 201)
@@ -103,7 +111,7 @@ class SessionRoutesTests(unittest.TestCase):
         session_id = created["id"]
         self.assertEqual(created["transcript"][0]["content"], "What is an API?")
         self.assertEqual(created["asked_topics"], ["API and HTTP fundamentals"])
-        ask_question.assert_called_once()
+        self.assertEqual(created["focus"], "API and HTTP fundamentals")
 
         def fake_process_answer(
             state: object,
@@ -218,6 +226,16 @@ class SessionRoutesTests(unittest.TestCase):
             json={"role": "backend intern", "rubric_name": "missing"},
         )
         self.assertEqual(response.status_code, 404)
+
+    def test_rejects_focus_not_in_selected_rubric(self) -> None:
+        response = self.client.post(
+            "/api/sessions",
+            json={
+                "role": "backend intern",
+                "focus": "A topic not in this rubric",
+            },
+        )
+        self.assertEqual(response.status_code, 422)
 
     def test_rejects_blank_role_and_answer(self) -> None:
         create_response = self.client.post(

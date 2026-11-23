@@ -26,6 +26,7 @@ class CreateSessionRequest(BaseModel):
     difficulty: Difficulty = "medium"
     max_questions: int = Field(default=10, ge=1)
     rubric_name: str = "backend_intern"
+    focus: str = "Balanced interview"
 
 
 class SubmitAnswerRequest(BaseModel):
@@ -121,8 +122,17 @@ def create_session(
     collection: SessionsCollection,
 ) -> Session:
     rubric = _load_rubric(request.rubric_name)
+    valid_focuses = {"Balanced interview"} | {
+        criterion.name for criterion in rubric.criteria
+    }
+    if request.focus not in valid_focuses:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="focus must be Balanced interview or a rubric criterion",
+        )
     session = Session(
         role=request.role,
+        focus=request.focus,
         difficulty=request.difficulty,
         max_questions=request.max_questions,
     )

@@ -86,6 +86,21 @@ class AskQuestionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "match a rubric criterion"):
                 interviewer.ask_question(SharedState(role="backend intern"), make_rubric())
 
+    def test_selected_focus_controls_first_question_topic(self) -> None:
+        state = SharedState(
+            role="backend intern",
+            focus="Testing and code quality",
+        )
+        with patch(
+            "server.agents.interviewer.generate_response",
+            return_value={
+                "question": "What would you test?",
+                "topic": "API fundamentals",
+            },
+        ):
+            with self.assertRaisesRegex(ValueError, "selected focus"):
+                interviewer.ask_question(state, make_rubric())
+
     def test_rejects_malformed_question_response(self) -> None:
         with patch.object(
             interviewer,
