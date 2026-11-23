@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import './App.css'
 
 const focusOptions = [
@@ -28,12 +28,36 @@ type Session = {
   difficulty: Difficulty
   max_questions: number
   question_count: number
-  transcript: { role: string; content: string }[]
+  transcript: ChatMessage[]
+}
+
+type AnswerEvaluation = {
+  technical_evaluation: {
+    score: number
+    missed_points: string[]
+    ideal_answer: string
+  }
+  hr_evaluation: {
+    structure_score: number
+    clarity_score: number
+    confidence_score: number
+    feedback: string
+  }
+  next_question: string | null
+  report_ready: boolean
+  follow_up: boolean
+  difficulty_raised: boolean
+}
+
+type ChatMessage = {
+  role: 'interviewer' | 'candidate'
+  content: string
+  evaluation?: AnswerEvaluation
 }
 
 function getErrorMessage(error: unknown): string {
   if (axios.isAxiosError<{ detail?: string }>(error)) {
-    return error.response?.data.detail ?? 'Could not start your interview. Please try again.'
+    return error.response?.data.detail ?? 'Your request could not be completed. Please try again.'
   }
   return 'Something went wrong. Please try again.'
 }
@@ -46,6 +70,15 @@ function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [session, setSession] = useState<Session | null>(null)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [answer, setAnswer] = useState('')
+  const [answeredCount, setAnsweredCount] = useState(0)
+  const [complete, setComplete] = useState(false)
+  const chatEndRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [messages, loading])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -61,6 +94,10 @@ function App() {
         focus,
       })
       setSession(response.data)
+      setMessages(response.data.transcript)
+      setAnsweredCount(response.data.question_count)
+      setComplete(false)
+      setAnswer('')
     } catch (requestError: unknown) {
       setError(getErrorMessage(requestError))
     } finally {
@@ -68,8 +105,51 @@ function App() {
     }
   }
 
+  async function handleAnswerSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!session || !answer.trim() || loading || complete) return
+
+    setLoading(true)
+    setError('')
+    try {
+      const response = await axios.post<AnswerEvaluation>(
+        `/api/sessions/${session.id}/answer`,
+        { answer },
+      )
+      const candidateMessage: ChatMessage = {
+        role: 'candidate',
+        content: answer.trim(),
+        evaluation: response.data,
+      }
+      setMessages((currentMessages) => [
+        ...currentMessages,
+        candidateMessage,
+        ...(response.data.next_question
+          ? [{ role: 'interviewer' as const, content: response.data.next_question }]
+          : []),
+      ])
+      setAnsweredCount((count) => count + 1)
+      setComplete(response.data.report_ready)
+      setAnswer('')
+    } catch (requestError: unknown) {
+      setError(getErrorMessage(requestError))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function resetInterview() {
+    setSession(null)
+    setMessages([])
+    setAnswer('')
+    setAnsweredCount(0)
+    setComplete(false)
+    setError('')
+  }
+
   const selectedDifficulty = difficulties.find((option) => option.value === difficulty)
-  const firstQuestion = session?.transcript.find((message) => message.role === 'interviewer')
+  const currentQuestion = messages.filter((message) => message.role === 'interviewer').length
+  const currentInterviewerMessage = [...messages].reverse().find((message) => message.role === 'interviewer')
 
   return (
     <main className="page-shell">
@@ -90,9 +170,9 @@ function App() {
             and we’ll take it one question at a time.
           </p>
           <div className="step-list" aria-label="Interview steps">
-            <div className="step-item active"><span className="step-number">01</span><span>Set your direction</span></div>
+            <div className={`step-item${session ? '' : ' active'}`}><span className="step-number">01</span><span>Set your direction</span></div>
             <span className="step-connector" aria-hidden="true" />
-            <div className="step-item"><span className="step-number">02</span><span>Find your rhythm</span></div>
+            <div className={`step-item${session ? ' active' : ''}`}><span className="step-number">02</span><span>Find your rhythm</span></div>
             <span className="step-connector" aria-hidden="true" />
             <div className="step-item"><span className="step-number">03</span><span>Grow with insight</span></div>
           </div>
@@ -104,26 +184,104 @@ function App() {
         </div>
 
         <div className="form-card">
-          {session && firstQuestion ? (
-            <div className="started-state" role="status">
-              <span className="success-icon" aria-hidden="true">✓</span>
-              <p className="card-kicker">YOU’RE ALL SET</p>
-              <h2>Your interview<br />starts here.</h2>
-              <p className="question-label">YOUR FIRST QUESTION</p>
-              <blockquote>{firstQuestion.content}</blockquote>
-              <dl className="session-summary">
-                <div><dt>Role</dt><dd>{session.role}</dd></div>
-                <div><dt>Level</dt><dd>{selectedDifficulty?.label ?? session.difficulty}</dd></div>
-                <div><dt>Questions</dt><dd>{session.max_questions}</dd></div>
-                <div><dt>Focus</dt><dd>{session.focus}</dd></div>
-              </dl>
-              <button
-                className="text-button"
-                type="button"
-                onClick={() => setSession(null)}
-              >
-                Set up another interview <span aria-hidden="true">↗</span>
-              </button>
+          {session ? (
+            <div className="chat-panel">
+              <div className="chat-heading">
+                <div>
+                  <p className="card-kicker">{complete ? 'INTERVIEW COMPLETE' : 'YOUR INTERVIEW'}</p>
+                  <h2>{complete ? 'That’s a wrap.' : 'Find your rhythm.'}</h2>
+                  <p className="card-subtitle">{session.role} · {selectedDifficulty?.label ?? session.difficulty}</p>
+                </div>
+                {!complete && (
+                  <span className="question-progress">
+                    Question {Math.min(currentQuestion, session.max_questions)} of {session.max_questions}
+                  </span>
+                )}
+              </div>
+
+              <div className="chat-transcript" role="log" aria-label="Interview conversation" aria-live="polite">
+                {messages.map((message, index) => (
+                  <div className={`chat-message ${message.role}`} key={`${message.role}-${index}`}>
+                    <span className="message-author">
+                      {message.role === 'interviewer' ? 'Terravyn' : 'You'}
+                    </span>
+                    <p className="message-bubble">{message.content}</p>
+                    {message.evaluation && (
+                      <details className="answer-feedback">
+                        <summary>
+                          Feedback · Technical {message.evaluation.technical_evaluation.score}/5
+                        </summary>
+                        <div className="feedback-content">
+                          <p>{message.evaluation.hr_evaluation.feedback}</p>
+                          {message.evaluation.technical_evaluation.missed_points.length > 0 && (
+                            <>
+                              <strong>Points to explore</strong>
+                              <ul>
+                                {message.evaluation.technical_evaluation.missed_points.map((point) => (
+                                  <li key={point}>{point}</li>
+                                ))}
+                              </ul>
+                            </>
+                          )}
+                          <strong>One possible answer</strong>
+                          <p>{message.evaluation.technical_evaluation.ideal_answer}</p>
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                ))}
+                {loading && (
+                  <div className="chat-message interviewer typing-message" role="status" aria-label="Interviewer is thinking">
+                    <span className="message-author">Terravyn</span>
+                    <span className="typing-indicator" aria-hidden="true">
+                      <span /><span /><span />
+                    </span>
+                  </div>
+                )}
+                {complete && (
+                  <p className="chat-complete-note" role="status">
+                    You answered {answeredCount} {answeredCount === 1 ? 'question' : 'questions'}. Your interview report is ready to be generated.
+                  </p>
+                )}
+                <div ref={chatEndRef} />
+              </div>
+
+              {error && <p className="error-message chat-error" role="alert">{error}</p>}
+
+              {complete ? (
+                <button className="text-button restart-button" type="button" onClick={resetInterview}>
+                  Set up another interview <span aria-hidden="true">↗</span>
+                </button>
+              ) : (
+                <form className="answer-form" onSubmit={handleAnswerSubmit}>
+                  <label className="field-label" htmlFor="answer">
+                    {currentInterviewerMessage ? 'Your answer' : 'Preparing your first question…'}
+                  </label>
+                  <textarea
+                    id="answer"
+                    value={answer}
+                    onChange={(event) => setAnswer(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault()
+                        event.currentTarget.form?.requestSubmit()
+                      }
+                    }}
+                    placeholder="Take a moment to think, then write your answer…"
+                    rows={3}
+                    autoFocus
+                    disabled={loading || !currentInterviewerMessage}
+                    required
+                  />
+                  <div className="answer-form-footer">
+                    <span>Enter to send · Shift + Enter for a new line</span>
+                    <button className="submit-button send-button" type="submit" disabled={loading || !answer.trim()}>
+                      <span>{loading ? 'Thinking…' : 'Send answer'}</span>
+                      {!loading && <span className="button-arrow" aria-hidden="true">↗</span>}
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           ) : (
             <>
