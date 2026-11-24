@@ -63,6 +63,16 @@ type CoachReport = {
   seven_day_plan: { day: number; focus: string; action: string }[]
 }
 
+type SessionSummary = {
+  id: string
+  role: string
+  difficulty: Difficulty
+  question_count: number
+  max_questions: number
+  finished: boolean
+  overall_score?: number
+}
+
 function getErrorMessage(error: unknown): string {
   if (axios.isAxiosError<{ detail?: string }>(error)) {
     return error.response?.data.detail ?? 'Your request could not be completed. Please try again.'
@@ -84,6 +94,12 @@ function App() {
   const [complete, setComplete] = useState(false)
   const [report, setReport] = useState<CoachReport | null>(null)
   const [reportLoading, setReportLoading] = useState(false)
+  const [view, setView] = useState<'studio' | 'history'>('studio')
+  const [historySessions, setHistorySessions] = useState<SessionSummary[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState('')
+  const [selectedHistorySession, setSelectedHistorySession] = useState<SessionSummary | null>(null)
+  const [historyReport, setHistoryReport] = useState<CoachReport | null>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -166,6 +182,53 @@ function App() {
     }
   }
 
+  async function openHistory() {
+    setView('history')
+    setHistoryError('')
+    setHistorySessions([])
+    setSelectedHistorySession(null)
+    setHistoryReport(null)
+    setHistoryLoading(true)
+    try {
+      const response = await axios.get<SessionSummary[]>('/api/sessions')
+      const summaries = await Promise.all(
+        response.data.map(async (summary) => {
+          if (!summary.finished) return summary
+          try {
+            const reportResponse = await axios.get<CoachReport>(
+              `/api/sessions/${summary.id}/report`,
+            )
+            return { ...summary, overall_score: reportResponse.data.overall_score }
+          } catch {
+            return summary
+          }
+        }),
+      )
+      setHistorySessions(summaries)
+    } catch (requestError: unknown) {
+      setHistoryError(getErrorMessage(requestError))
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
+  async function openHistoryReport(summary: SessionSummary) {
+    if (!summary.finished) return
+    setHistoryLoading(true)
+    setHistoryError('')
+    try {
+      const response = await axios.get<CoachReport>(
+        `/api/sessions/${summary.id}/report`,
+      )
+      setSelectedHistorySession(summary)
+      setHistoryReport(response.data)
+    } catch (requestError: unknown) {
+      setHistoryError(getErrorMessage(requestError))
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
   function resetInterview() {
     setSession(null)
     setMessages([])
@@ -174,6 +237,9 @@ function App() {
     setComplete(false)
     setReport(null)
     setReportLoading(false)
+    setView('studio')
+    setSelectedHistorySession(null)
+    setHistoryReport(null)
     setError('')
   }
 
@@ -196,11 +262,23 @@ function App() {
   return (
     <main className="page-shell">
       <header className="topbar">
-        <a className="wordmark" href="/" aria-label="Terravyn home">
+        <button
+          className="wordmark wordmark-button"
+          type="button"
+          aria-label="Terravyn home"
+          onClick={resetInterview}
+        >
           <span className="wordmark-icon" aria-hidden="true">T</span>
           terravyn
-        </a>
-        <span className="topbar-note"><span className="status-dot" /> Interview studio</span>
+        </button>
+        <div className="topbar-actions">
+          {view === 'studio' && (
+            <button className="history-link" type="button" onClick={openHistory}>
+              History
+            </button>
+          )}
+          <span className="topbar-note"><span className="status-dot" /> Interview studio</span>
+        </div>
       </header>
 
       <section className="setup-layout" aria-labelledby="page-title">
@@ -226,7 +304,106 @@ function App() {
         </div>
 
         <div className="form-card">
-          {session && report ? (
+          {view === 'history' ? (
+            selectedHistorySession && historyReport ? (
+              <div className="history-panel">
+                <button
+                  className="text-button history-back"
+                  type="button"
+                  onClick={() => {
+                    setSelectedHistorySession(null)
+                    setHistoryReport(null)
+                  }}
+                >
+                  ← Back to history
+                </button>
+                <div className="history-detail-heading">
+                  <p className="card-kicker">PAST SESSION REPORT</p>
+                  <h2>{selectedHistorySession.role}</h2>
+                  <p className="card-subtitle">
+                    {selectedHistorySession.difficulty} · {selectedHistorySession.question_count} questions
+                  </p>
+                </div>
+                <div className="history-detail-score">
+                  <span>Overall score</span>
+                  <strong>{historyReport.overall_score.toFixed(1)}</strong>
+                  <span>Out of 5</span>
+                </div>
+                <section className="report-section">
+                  <h3>What went well</h3>
+                  <ul className="report-list strengths-list">
+                    {historyReport.strengths.map((strength) => <li key={strength}>{strength}</li>)}
+                  </ul>
+                </section>
+                <section className="report-section">
+                  <h3>Room to grow</h3>
+                  <ul className="report-list weaknesses-list">
+                    {historyReport.weaknesses.map((weakness) => <li key={weakness}>{weakness}</li>)}
+                  </ul>
+                </section>
+                <button className="submit-button history-studio-button" type="button" onClick={resetInterview}>
+                  <span>Start a new interview</span>
+                  <span className="button-arrow" aria-hidden="true">↗</span>
+                </button>
+              </div>
+            ) : (
+              <div className="history-panel">
+                <div className="history-heading">
+                  <div>
+                    <p className="card-kicker">YOUR JOURNEY</p>
+                    <h2>Past sessions</h2>
+                  </div>
+                  <button className="text-button" type="button" onClick={resetInterview}>
+                    New interview <span aria-hidden="true">↗</span>
+                  </button>
+                </div>
+                {historyError && <p className="error-message" role="alert">{historyError}</p>}
+                {historyLoading ? (
+                  <p className="history-status" role="status">Loading your sessions…</p>
+                ) : historySessions.length === 0 ? (
+                  <div className="history-empty">
+                    <span className="history-empty-icon" aria-hidden="true">↗</span>
+                    <h3>No sessions yet</h3>
+                    <p>Your completed interviews will be kept here with their scores.</p>
+                    <button className="submit-button" type="button" onClick={resetInterview}>
+                      <span>Start your first interview</span>
+                      <span className="button-arrow" aria-hidden="true">↗</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="history-list">
+                    {historySessions.map((summary) => (
+                      <button
+                        className="history-card"
+                        type="button"
+                        key={summary.id}
+                        disabled={!summary.finished}
+                        onClick={() => openHistoryReport(summary)}
+                      >
+                        <div className="history-card-copy">
+                          <span className="history-card-role">{summary.role}</span>
+                          <span className="history-card-meta">
+                            {difficulties.find((item) => item.value === summary.difficulty)?.label ?? summary.difficulty}
+                            {' · '}
+                            {summary.question_count}/{summary.max_questions} questions
+                          </span>
+                        </div>
+                        {summary.finished ? (
+                          <div className="history-card-score">
+                            <strong>{summary.overall_score?.toFixed(1) ?? '—'}</strong>
+                            <span>score</span>
+                          </div>
+                        ) : (
+                          <span className="history-card-status">In progress</span>
+                        )}
+                        <span className="history-card-arrow" aria-hidden="true">›</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          ) : session && report ? (
             <div className="report-panel">
               <div className="report-heading">
                 <p className="card-kicker">YOUR INTERVIEW REPORT</p>
