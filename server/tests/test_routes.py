@@ -227,6 +227,41 @@ class SessionRoutesTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_loads_frontend_and_ai_rubrics(self) -> None:
+        rubric_requests = (
+            (
+                "frontend_intern",
+                "Component architecture",
+                "What problem does component composition solve?",
+            ),
+            (
+                "ai_intern",
+                "LLM application design",
+                "How do structured outputs improve an LLM application?",
+            ),
+        )
+        for rubric_name, focus, question in rubric_requests:
+            with self.subTest(rubric_name=rubric_name):
+                with patch(
+                    "server.routes.ask_question",
+                    return_value=InterviewQuestion(
+                        question=question,
+                        topic=focus,
+                    ),
+                ):
+                    response = self.client.post(
+                        "/api/sessions",
+                        json={
+                            "role": rubric_name.replace("_", " "),
+                            "rubric_name": rubric_name,
+                            "focus": focus,
+                        },
+                    )
+                self.assertEqual(response.status_code, 201, response.text)
+                created = response.json()
+                self.assertEqual(created["focus"], focus)
+                self.assertEqual(created["asked_topics"], [focus])
+
     def test_rejects_focus_not_in_selected_rubric(self) -> None:
         response = self.client.post(
             "/api/sessions",

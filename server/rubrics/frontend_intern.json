@@ -1,0 +1,42 @@
+{
+  "name": "Frontend Intern",
+  "min_score": 1,
+  "max_score": 5,
+  "criteria": [
+    {
+      "name": "HTML and accessibility",
+      "description": "Uses semantic HTML and understands keyboard access, labels, focus, and assistive technology.",
+      "weight": 0.2
+    },
+    {
+      "name": "CSS and responsive design",
+      "description": "Builds clear layouts and adapts interfaces across screen sizes and common browser constraints.",
+      "weight": 0.18
+    },
+    {
+      "name": "JavaScript fundamentals",
+      "description": "Applies variables, functions, asynchronous behavior, arrays, objects, and control flow correctly.",
+      "weight": 0.18
+    },
+    {
+      "name": "Component architecture",
+      "description": "Designs reusable components, manages props and state, and separates UI concerns reasonably.",
+      "weight": 0.16
+    },
+    {
+      "name": "State and data fetching",
+      "description": "Handles loading, errors, caching, and server or local state predictably.",
+      "weight": 0.12
+    },
+    {
+      "name": "Testing and debugging",
+      "description": "Uses browser tools and automated tests to find, reproduce, and fix frontend defects.",
+      "weight": 0.11
+    },
+    {
+      "name": "Performance and web standards",
+      "description": "Recognizes rendering costs, asset considerations, web platform behavior, and browser compatibility.",
+      "weight": 0.05
+    }
+  ]
+}

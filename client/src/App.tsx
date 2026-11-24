@@ -14,6 +14,19 @@ import './App.css'
 const focusOptions = [
   'Balanced interview',
   'Programming fundamentals',
+  'HTML and accessibility',
+  'CSS and responsive design',
+  'JavaScript fundamentals',
+  'Component architecture',
+  'State and data fetching',
+  'Testing and debugging',
+  'Performance and web standards',
+  'Python and programming fundamentals',
+  'Data and preprocessing',
+  'Machine learning concepts',
+  'LLM application design',
+  'Evaluation and experimentation',
+  'Responsible AI',
   'API and HTTP fundamentals',
   'Data modeling and databases',
   'Problem solving and debugging',
@@ -21,6 +34,19 @@ const focusOptions = [
   'Security and reliability basics',
   'Communication and learning',
 ]
+
+function getRubricName(role: string): 'frontend_intern' | 'ai_intern' | 'backend_intern' {
+  const normalizedRole = role.toLowerCase()
+  if (normalizedRole.includes('frontend') || normalizedRole.includes('front-end')) {
+    return 'frontend_intern'
+  }
+  if (
+    /\b(ai|artificial intelligence|machine learning)\b/.test(normalizedRole)
+  ) {
+    return 'ai_intern'
+  }
+  return 'backend_intern'
+}
 
 const difficulties = [
   { value: 'easy', label: 'Beginner', description: 'Build confidence with the basics' },
@@ -127,6 +153,7 @@ function App() {
         difficulty,
         max_questions: questionCount,
         focus,
+        rubric_name: getRubricName(role),
       })
       setSession(response.data)
       setMessages(response.data.transcript)

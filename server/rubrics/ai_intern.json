@@ -1,0 +1,42 @@
+{
+  "name": "AI Intern",
+  "min_score": 1,
+  "max_score": 5,
+  "criteria": [
+    {
+      "name": "Python and programming fundamentals",
+      "description": "Uses Python, data structures, control flow, functions, and debugging effectively.",
+      "weight": 0.16
+    },
+    {
+      "name": "Data and preprocessing",
+      "description": "Loads, cleans, transforms, splits, and evaluates datasets without avoidable leakage.",
+      "weight": 0.16
+    },
+    {
+      "name": "Machine learning concepts",
+      "description": "Explains model families, training, inference, bias-variance tradeoffs, and suitable metrics.",
+      "weight": 0.18
+    },
+    {
+      "name": "LLM application design",
+      "description": "Reasons about prompts, structured outputs, tool use, retrieval, and application boundaries.",
+      "weight": 0.16
+    },
+    {
+      "name": "Evaluation and experimentation",
+      "description": "Designs fair experiments, uses representative test sets, and interprets quantitative results.",
+      "weight": 0.14
+    },
+    {
+      "name": "Responsible AI",
+      "description": "Identifies privacy, safety, fairness, robustness, and human oversight considerations.",
+      "weight": 0.1
+    },
+    {
+      "name": "Communication and learning",
+      "description": "Communicates assumptions, limitations, and tradeoffs clearly and learns from feedback.",
+      "weight": 0.1
+    }
+  ]
+}
