@@ -1161,6 +1161,53 @@
   padding-right: 3px;
 }
 
+.progress-chart-section {
+  margin-top: 18px;
+  padding: 14px 12px 10px;
+  border: 1px solid #e8ece6;
+  border-radius: 6px;
+  background: #fbfcfa;
+}
+
+.progress-chart-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 2px 8px;
+}
+
+.progress-chart-heading .card-kicker {
+  margin-bottom: 4px;
+  font-size: 8px;
+}
+
+.progress-chart-heading h3 {
+  margin: 0;
+  color: #40544a;
+  font-family: 'DM Serif Display', Georgia, serif;
+  font-size: 17px;
+  font-weight: 400;
+}
+
+.progress-chart-scale {
+  color: #98a49c;
+  font-size: 8px;
+}
+
+.progress-chart {
+  width: 100%;
+  height: 155px;
+}
+
+.history-list {
+  margin-top: 18px;
+}
+
+.progress-chart-section + .history-list {
+  margin-top: 14px;
+}
+
 .history-card {
   width: 100%;
   min-height: 78px;

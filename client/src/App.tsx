@@ -1,5 +1,14 @@
 import axios from 'axios'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import './App.css'
 
 const focusOptions = [
@@ -258,6 +267,13 @@ function App() {
       + evaluation.hr_evaluation.confidence_score
     ), 0) / (evaluations.length * 3)
     : null
+  const progressData = historySessions
+    .filter((summary) => summary.finished && summary.overall_score !== undefined)
+    .map((summary, index) => ({
+      session: `S${index + 1}`,
+      score: summary.overall_score as number,
+      role: summary.role,
+    }))
 
   return (
     <main className="page-shell">
@@ -371,35 +387,85 @@ function App() {
                     </button>
                   </div>
                 ) : (
-                  <div className="history-list">
-                    {historySessions.map((summary) => (
-                      <button
-                        className="history-card"
-                        type="button"
-                        key={summary.id}
-                        disabled={!summary.finished}
-                        onClick={() => openHistoryReport(summary)}
-                      >
-                        <div className="history-card-copy">
-                          <span className="history-card-role">{summary.role}</span>
-                          <span className="history-card-meta">
-                            {difficulties.find((item) => item.value === summary.difficulty)?.label ?? summary.difficulty}
-                            {' · '}
-                            {summary.question_count}/{summary.max_questions} questions
-                          </span>
-                        </div>
-                        {summary.finished ? (
-                          <div className="history-card-score">
-                            <strong>{summary.overall_score?.toFixed(1) ?? '—'}</strong>
-                            <span>score</span>
+                  <>
+                    {progressData.length >= 2 && (
+                      <section className="progress-chart-section" aria-labelledby="progress-heading">
+                        <div className="progress-chart-heading">
+                          <div>
+                            <p className="card-kicker">YOUR MOMENTUM</p>
+                            <h3 id="progress-heading">Progress across sessions</h3>
                           </div>
-                        ) : (
-                          <span className="history-card-status">In progress</span>
-                        )}
-                        <span className="history-card-arrow" aria-hidden="true">›</span>
-                      </button>
-                    ))}
-                  </div>
+                          <span className="progress-chart-scale">Score / 5</span>
+                        </div>
+                        <div className="progress-chart" role="img" aria-label="Line chart of overall scores across finished sessions">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <LineChart data={progressData} margin={{ top: 8, right: 8, bottom: 0, left: -24 }}>
+                              <CartesianGrid stroke="#e8ece6" strokeDasharray="3 3" vertical={false} />
+                              <XAxis
+                                dataKey="session"
+                                axisLine={false}
+                                tickLine={false}
+                                tick={{ fill: '#91a095', fontSize: 9 }}
+                              />
+                              <YAxis
+                                domain={[0, 5]}
+                                ticks={[0, 1, 2, 3, 4, 5]}
+                                axisLine={false}
+                                tickLine={false}
+                                tick={{ fill: '#91a095', fontSize: 9 }}
+                              />
+                              <Tooltip
+                                cursor={{ stroke: '#b6c8bc', strokeDasharray: '3 3' }}
+                                contentStyle={{
+                                  border: '1px solid #e3e8e1',
+                                  borderRadius: '6px',
+                                  boxShadow: '0 8px 20px rgba(37, 56, 46, 0.08)',
+                                  fontSize: '10px',
+                                }}
+                              />
+                              <Line
+                                type="monotone"
+                                dataKey="score"
+                                stroke="#2f6855"
+                                strokeWidth={2}
+                                dot={{ r: 3.5, fill: '#ffffff', stroke: '#2f6855', strokeWidth: 2 }}
+                                activeDot={{ r: 5, fill: '#2f6855', stroke: '#ffffff', strokeWidth: 2 }}
+                              />
+                            </LineChart>
+                          </ResponsiveContainer>
+                        </div>
+                      </section>
+                    )}
+                    <div className="history-list">
+                      {historySessions.map((summary) => (
+                        <button
+                          className="history-card"
+                          type="button"
+                          key={summary.id}
+                          disabled={!summary.finished}
+                          onClick={() => openHistoryReport(summary)}
+                        >
+                          <div className="history-card-copy">
+                            <span className="history-card-role">{summary.role}</span>
+                            <span className="history-card-meta">
+                              {difficulties.find((item) => item.value === summary.difficulty)?.label ?? summary.difficulty}
+                              {' · '}
+                              {summary.question_count}/{summary.max_questions} questions
+                            </span>
+                          </div>
+                          {summary.finished ? (
+                            <div className="history-card-score">
+                              <strong>{summary.overall_score?.toFixed(1) ?? '—'}</strong>
+                              <span>score</span>
+                            </div>
+                          ) : (
+                            <span className="history-card-status">In progress</span>
+                          )}
+                          <span className="history-card-arrow" aria-hidden="true">›</span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
                 )}
               </div>
             )
