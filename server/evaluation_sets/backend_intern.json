@@ -1,0 +1,131 @@
+{
+  "name": "Backend Intern Evaluator Calibration Set",
+  "rubric_name": "backend_intern",
+  "score_guide": {
+    "strong": "Expected score 4-5: accurate, relevant, and covers the important considerations.",
+    "average": "Expected score 3: partially correct but missing meaningful detail or tradeoffs.",
+    "weak": "Expected score 1-2: substantially incomplete, incorrect, or unsafe."
+  },
+  "samples": [
+    {
+      "id": "api-create-user-strong",
+      "topic": "API and HTTP fundamentals",
+      "question": "How would you design an API endpoint to create a new user?",
+      "category": "strong",
+      "expected_score": 5,
+      "answer": "I would expose POST /users and validate the request body, including a well-formed email and password policy. I would check for an existing account, hash the password with a password-hashing library, and persist the user without ever returning the password or hash. On success I would return 201 Created with the new user resource and a Location header. Invalid input should return 422, a duplicate email should return 409, and unexpected persistence failures should produce a generic 500 response while being logged internally."
+    },
+    {
+      "id": "api-create-user-average",
+      "topic": "API and HTTP fundamentals",
+      "question": "How would you design an API endpoint to create a new user?",
+      "category": "average",
+      "expected_score": 3,
+      "answer": "I would make a POST /users endpoint, check that the required fields are present, save the user in the database, and return the new user. If the request is invalid, I would return an error."
+    },
+    {
+      "id": "api-create-user-weak",
+      "topic": "API and HTTP fundamentals",
+      "question": "How would you design an API endpoint to create a new user?",
+      "category": "weak",
+      "expected_score": 1,
+      "answer": "I would add a GET /users/create route and put the password in the URL so it is easy to read from the server logs. The endpoint can always return success, even if the database write fails."
+    },
+    {
+      "id": "database-orders-strong",
+      "topic": "Data modeling and databases",
+      "question": "How would you model users and their orders in a relational database?",
+      "category": "strong",
+      "expected_score": 5,
+      "answer": "I would use a users table with a primary key and a unique constraint on normalized email, and an orders table with its own primary key plus a user_id foreign key. That models one user to many orders and lets the database enforce referential integrity. I would index orders.user_id for common lookups. Creating an order and its line items should happen in one transaction. I would store the purchase-time price on each line item so later catalog price changes do not rewrite order history."
+    },
+    {
+      "id": "database-orders-average",
+      "topic": "Data modeling and databases",
+      "question": "How would you model users and their orders in a relational database?",
+      "category": "average",
+      "expected_score": 3,
+      "answer": "I would have a users table and an orders table. Each order would contain the user ID so we can find which user placed it, and we could query all orders for a user when showing their history."
+    },
+    {
+      "id": "database-orders-weak",
+      "topic": "Data modeling and databases",
+      "question": "How would you model users and their orders in a relational database?",
+      "category": "weak",
+      "expected_score": 1,
+      "answer": "I would put every user's details and all of their orders into one text column. The application can split the text whenever it needs one order, so we would not need keys or database relationships."
+    },
+    {
+      "id": "debug-500-strong",
+      "topic": "Problem solving and debugging",
+      "question": "A production API endpoint has started returning 500 errors. How would you investigate?",
+      "category": "strong",
+      "expected_score": 5,
+      "answer": "First I would confirm the scope and timing using the error rate, recent deployments, and affected requests. I would use request or trace IDs to inspect structured logs and traces, while checking dependencies such as the database for correlated failures. I would try to reproduce the issue in a safe environment with a representative request, then narrow it to the failing code path and add a regression test. If a recent release is responsible, I would mitigate with a rollback or feature flag, then deploy and monitor a tested fix. I would avoid exposing internal exception details to callers."
+    },
+    {
+      "id": "debug-500-average",
+      "topic": "Problem solving and debugging",
+      "question": "A production API endpoint has started returning 500 errors. How would you investigate?",
+      "category": "average",
+      "expected_score": 3,
+      "answer": "I would check the application logs to find the error and see whether anything changed recently. Then I would try to reproduce it, fix the code, and test the endpoint before deploying."
+    },
+    {
+      "id": "debug-500-weak",
+      "topic": "Problem solving and debugging",
+      "question": "A production API endpoint has started returning 500 errors. How would you investigate?",
+      "category": "weak",
+      "expected_score": 1,
+      "answer": "I would restart the server and keep restarting it until the errors go away. If they continue, I would tell users to retry later without looking at logs or checking whether their requests were saved."
+    },
+    {
+      "id": "api-testing-strong",
+      "topic": "Testing and code quality",
+      "question": "What tests would you write for an endpoint that registers a user?",
+      "category": "strong",
+      "expected_score": 5,
+      "answer": "I would unit-test request validation and the service behavior, then add integration tests against an isolated test database. Cases should include a valid registration, malformed or missing fields, a duplicate email, and persistence or dependency failures. I would assert the status code and response shape, verify that credentials are not returned and the stored password is hashed, and check that a failed request does not leave partial data. Tests should use independent fixtures so they are repeatable."
+    },
+    {
+      "id": "api-testing-average",
+      "topic": "Testing and code quality",
+      "question": "What tests would you write for an endpoint that registers a user?",
+      "category": "average",
+      "expected_score": 3,
+      "answer": "I would test one successful registration and check that the response contains the user. I would also submit invalid input and make sure the endpoint returns an error."
+    },
+    {
+      "id": "api-testing-weak",
+      "topic": "Testing and code quality",
+      "question": "What tests would you write for an endpoint that registers a user?",
+      "category": "weak",
+      "expected_score": 1,
+      "answer": "I would run it manually once with my own email. If I see a user in the database, it works; there is no need to test invalid input or run it again."
+    },
+    {
+      "id": "password-security-strong",
+      "topic": "Security and reliability basics",
+      "question": "How should a backend service store and protect user passwords?",
+      "category": "strong",
+      "expected_score": 5,
+      "answer": "Passwords should never be stored or logged in plaintext. I would use a maintained password-hashing library with a password-specific algorithm such as Argon2id or bcrypt, relying on its salt handling and configured work factor rather than inventing cryptography. I would restrict access to credential data, use TLS for transport, avoid returning hashes from APIs, and apply rate limiting and monitoring to authentication attempts. Password reset tokens should be short-lived, single-use, and stored safely."
+    },
+    {
+      "id": "password-security-average",
+      "topic": "Security and reliability basics",
+      "question": "How should a backend service store and protect user passwords?",
+      "category": "average",
+      "expected_score": 3,
+      "answer": "I would hash the password before saving it and check the hash when the user logs in. I would also validate the password and make sure the API requires authentication where appropriate."
+    },
+    {
+      "id": "password-security-weak",
+      "topic": "Security and reliability basics",
+      "question": "How should a backend service store and protect user passwords?",
+      "category": "weak",
+      "expected_score": 1,
+      "answer": "I would store the password as plain text so support staff can look it up when someone forgets it. I might encode it before saving, but the service should be able to reverse that encoding."
+    }
+  ]
+}

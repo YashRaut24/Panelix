@@ -22,6 +22,8 @@ The terminal flow asks questions, evaluates each answer with the technical and H
 
 The answer workflow asks a focused follow-up when the technical score is 2 or lower. A technical score of 4 or higher together with an average HR score of 4 or higher raises interview difficulty by one level. Sessions default to 10 answered questions; reaching the limit returns a report-ready result without another question.
 
+The evaluator calibration samples are in `server/evaluation_sets/backend_intern.json`. They contain five strong, five average, and five weak backend-intern answers with expected scores; validate the dataset with `server\venv\Scripts\python.exe -m unittest server.tests.test_evaluation_dataset`.
+
 The session API provides `POST /api/sessions` to create a session, `POST /api/sessions/{id}/answer` to submit an answer, `POST /api/sessions/{id}/finish` to generate and save the Coach report, `GET /api/sessions/{id}/report` to retrieve it, and `GET /api/sessions` to list sessions. Session creation accepts a role, difficulty, question limit, focus, and rubric name (`backend_intern` by default). Focus can be `Balanced interview` or a criterion from the chosen rubric.
 
 ## Frontend
