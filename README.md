@@ -24,6 +24,8 @@ The answer workflow asks a focused follow-up when the technical score is 2 or lo
 
 The evaluator calibration samples are in `server/evaluation_sets/backend_intern.json`. They contain five strong, five average, and five weak backend-intern answers with expected scores; validate the dataset with `server\venv\Scripts\python.exe -m unittest server.tests.test_evaluation_dataset`.
 
+Run the evaluator calibration script from the repository root with `server\venv\Scripts\python.exe -m server.evaluate_dataset`. It evaluates all samples, checks that mean scores follow strong > average > weak, then evaluates the same strong answer five times total and passes consistency when the repeated scores have a range of at most one point. Set `OPENAI_API_KEY` in `.env` before running; use `--repeat-sample-id` or `--max-score-range` to adjust the repeat check.
+
 The session API provides `POST /api/sessions` to create a session, `POST /api/sessions/{id}/answer` to submit an answer, `POST /api/sessions/{id}/finish` to generate and save the Coach report, `GET /api/sessions/{id}/report` to retrieve it, and `GET /api/sessions` to list sessions. Session creation accepts a role, difficulty, question limit, focus, and rubric name (`backend_intern` by default). Focus can be `Balanced interview` or a criterion from the chosen rubric.
 
 ## Frontend
