@@ -1103,10 +1103,38 @@
 }
 
 .history-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
   margin: 30px 0;
   color: #7d8981;
   font-size: 11px;
-  text-align: center;
+}
+
+.history-status::before {
+  width: 13px;
+  height: 13px;
+  border: 2px solid #dce7dd;
+  border-top-color: #5e896d;
+  border-radius: 50%;
+  content: '';
+  animation: history-spin 700ms linear infinite;
+}
+
+@keyframes history-spin {
+  to { transform: rotate(360deg); }
+}
+
+.history-warning {
+  margin: 13px 0 0;
+  padding: 9px 11px;
+  border: 1px solid #eadfbe;
+  border-radius: 4px;
+  color: #796a47;
+  background: #fcf8ec;
+  font-size: 10px;
+  line-height: 1.55;
 }
 
 .history-empty {
@@ -1145,6 +1173,10 @@
   color: #89948d;
   font-size: 10px;
   line-height: 1.6;
+}
+
+.history-error-state p {
+  color: #8f514a;
 }
 
 .history-empty .submit-button {

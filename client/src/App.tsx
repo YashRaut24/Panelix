@@ -109,8 +109,24 @@ type SessionSummary = {
 }
 
 function getErrorMessage(error: unknown): string {
-  if (axios.isAxiosError<{ detail?: string }>(error)) {
-    return error.response?.data.detail ?? 'Your request could not be completed. Please try again.'
+  if (axios.isAxiosError<{ detail?: unknown }>(error)) {
+    const detail = error.response?.data?.detail
+    if (typeof detail === 'string') return detail
+    if (Array.isArray(detail)) {
+      const messages = detail.flatMap((item) => {
+        if (
+          typeof item === 'object'
+          && item !== null
+          && 'msg' in item
+          && typeof item.msg === 'string'
+        ) {
+          return [item.msg]
+        }
+        return []
+      })
+      if (messages.length > 0) return messages.join(' ')
+    }
+    return 'Your request could not be completed. Please try again.'
   }
   return 'Something went wrong. Please try again.'
 }
@@ -132,7 +148,9 @@ function App() {
   const [view, setView] = useState<'studio' | 'history'>('studio')
   const [historySessions, setHistorySessions] = useState<SessionSummary[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyLoadingMessage, setHistoryLoadingMessage] = useState('Loading your sessions…')
   const [historyError, setHistoryError] = useState('')
+  const [historyWarning, setHistoryWarning] = useState('')
   const [selectedHistorySession, setSelectedHistorySession] = useState<SessionSummary | null>(null)
   const [historyReport, setHistoryReport] = useState<CoachReport | null>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
@@ -221,26 +239,53 @@ function App() {
   async function openHistory() {
     setView('history')
     setHistoryError('')
+    setHistoryWarning('')
+    setHistoryLoadingMessage('Loading your sessions…')
     setHistorySessions([])
     setSelectedHistorySession(null)
     setHistoryReport(null)
     setHistoryLoading(true)
     try {
       const response = await axios.get<SessionSummary[]>('/api/sessions')
-      const summaries = await Promise.all(
-        response.data.map(async (summary) => {
-          if (!summary.finished) return summary
+      setHistorySessions(response.data)
+      const finishedSessions = response.data.filter((summary) => summary.finished)
+      const reportLookups = await Promise.all(
+        finishedSessions.map(async (summary) => {
           try {
             const reportResponse = await axios.get<CoachReport>(
               `/api/sessions/${summary.id}/report`,
             )
-            return { ...summary, overall_score: reportResponse.data.overall_score }
-          } catch {
-            return summary
+            return {
+              id: summary.id,
+              score: reportResponse.data.overall_score,
+              error: '',
+            }
+          } catch (requestError: unknown) {
+            return {
+              id: summary.id,
+              score: undefined,
+              error: getErrorMessage(requestError),
+            }
           }
         }),
       )
-      setHistorySessions(summaries)
+      const scoresById = new Map(
+        reportLookups.map((result) => [result.id, result.score]),
+      )
+      setHistorySessions(
+        response.data.map((summary) => {
+          const overallScore = scoresById.get(summary.id)
+          return overallScore === undefined
+            ? summary
+            : { ...summary, overall_score: overallScore }
+        }),
+      )
+      const failures = reportLookups.filter((result) => result.error)
+      if (failures.length > 0) {
+        setHistoryWarning(
+          `Could not load scores for ${failures.length} session${failures.length === 1 ? '' : 's'}. Open a session to retry its report.`,
+        )
+      }
     } catch (requestError: unknown) {
       setHistoryError(getErrorMessage(requestError))
     } finally {
@@ -251,7 +296,9 @@ function App() {
   async function openHistoryReport(summary: SessionSummary) {
     if (!summary.finished) return
     setHistoryLoading(true)
+    setHistoryLoadingMessage('Loading this session report…')
     setHistoryError('')
+    setHistoryWarning('')
     try {
       const response = await axios.get<CoachReport>(
         `/api/sessions/${summary.id}/report`,
@@ -346,7 +393,10 @@ function App() {
           </div>
         </div>
 
-        <div className="form-card">
+        <div
+          className="form-card"
+          aria-busy={loading || reportLoading || historyLoading}
+        >
           {view === 'history' ? (
             selectedHistorySession && historyReport ? (
               <div className="history-panel">
@@ -400,9 +450,21 @@ function App() {
                     New interview <span aria-hidden="true">↗</span>
                   </button>
                 </div>
-                {historyError && <p className="error-message" role="alert">{historyError}</p>}
+                {historyError && historySessions.length > 0 && (
+                  <p className="error-message" role="alert">{historyError}</p>
+                )}
+                {historyWarning && <p className="history-warning" role="status">{historyWarning}</p>}
                 {historyLoading ? (
-                  <p className="history-status" role="status">Loading your sessions…</p>
+                  <p className="history-status" role="status">{historyLoadingMessage}</p>
+                ) : historyError && historySessions.length === 0 ? (
+                  <div className="history-empty history-error-state">
+                    <h3>We couldn’t load your history</h3>
+                    <p>{historyError}</p>
+                    <button className="submit-button" type="button" onClick={openHistory}>
+                      <span>Try again</span>
+                      <span className="button-arrow" aria-hidden="true">↻</span>
+                    </button>
+                  </div>
                 ) : historySessions.length === 0 ? (
                   <div className="history-empty">
                     <span className="history-empty-icon" aria-hidden="true">↗</span>
@@ -415,7 +477,7 @@ function App() {
                   </div>
                 ) : (
                   <>
-                    {progressData.length >= 2 && (
+                    {progressData.length >= 2 ? (
                       <section className="progress-chart-section" aria-labelledby="progress-heading">
                         <div className="progress-chart-heading">
                           <div>
@@ -461,6 +523,21 @@ function App() {
                             </LineChart>
                           </ResponsiveContainer>
                         </div>
+                      </section>
+                    ) : (
+                      <section className="progress-chart-section progress-chart-empty">
+                        <div className="progress-chart-heading">
+                          <div>
+                            <p className="card-kicker">YOUR MOMENTUM</p>
+                            <h3>Progress across sessions</h3>
+                          </div>
+                          <span className="progress-chart-scale">Score / 5</span>
+                        </div>
+                        <p role="status">
+                          {progressData.length === 1
+                            ? 'Complete one more interview with a report to see your progress.'
+                            : 'Complete interviews with reports to see your progress here.'}
+                        </p>
                       </section>
                     )}
                     <div className="history-list">
