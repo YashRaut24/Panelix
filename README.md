@@ -1,10 +1,72 @@
 # Terravyn
 
-Terravyn helps teams evaluate and compare product launch opportunities across regions with source-grounded market research and explainable scoring.
+Terravyn is an adaptive, AI-assisted interview practice platform. A candidate chooses a role, level, question limit, and rubric focus, then answers one question at a time while technical and communication evaluators analyze each response.
 
-## Server
+The app turns repeated practice into a persistent coaching record with session history, overall and sub-scores, ideal answers, and a seven-day improvement plan.
 
-Copy `.env.example` to `.env` and adjust the values as needed. MongoDB defaults to `mongodb://localhost:27017` and the `terravyn` database; set `MONGODB_URI` and `MONGODB_DATABASE` to change them. Set `OPENAI_API_KEY` to enable LLM requests and optionally change `OPENAI_MODEL`. From the repository root, start the API with:
+## Problem
+
+Candidates often practice interview questions without specific, consistent feedback. General advice does not identify the exact missed points in a technical answer or separate communication quality from technical correctness. Terravyn addresses this by storing the interview state, evaluating answers against a role-specific rubric, routing to follow-ups or harder questions, and producing an evidence-based final report.
+
+## Agent roles
+
+- **Interviewer** asks questions from the active rubric and avoids repeating topics. It uses the selected focus for the first question and weak answers can trigger a follow-up.
+- **Technical Evaluator** scores each answer against the rubric, identifies missed points, and proposes an ideal answer.
+- **HR Agent** separately evaluates structure, clarity, and confidence.
+- **Coach** reviews the complete transcript and evaluator notes, then produces strengths, weaknesses, ideal answers, an overall score, and a seven-day plan.
+- **Orchestrator** runs both evaluators in parallel, persists notes and routing signals, and asks the Interviewer for the next question.
+
+## Features
+
+- Backend, frontend, and AI intern rubrics
+- Role, level, question count, and topic focus setup
+- Interview chat with a per-question timer
+- Typing, loading, retry, validation, and empty states
+- MongoDB-backed session and report persistence
+- Session history with finished/in-progress states and Recharts progress visualization
+- Report generation with scores, strengths, weaknesses, ideal answers, and practice plans
+- Terminal interview and evaluation tools
+
+## Screenshots
+
+### Interview setup
+
+![Terravyn interview setup](docs/screenshots/setup.png)
+
+### Interview chat
+
+![Terravyn interview chat](docs/screenshots/interview-chat.png)
+
+### Interview report
+
+![Terravyn interview report](docs/screenshots/report.png)
+
+## Setup
+
+### Prerequisites
+
+- Python 3.11 or later
+- Node.js 20 or later
+- MongoDB running locally or a MongoDB connection string
+- An OpenAI API key for live LLM responses
+
+### Backend
+
+Copy the environment template and set local values:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+The server supports `MONGODB_URI`, `MONGODB_DATABASE`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. MongoDB defaults to `mongodb://localhost:27017` and the database defaults to `terravyn`.
+
+Create or activate the existing virtual environment and install dependencies:
+
+```powershell
+server\venv\Scripts\python.exe -m pip install -r server\requirements.txt
+```
+
+Start the API:
 
 ```powershell
 server\venv\Scripts\python.exe -m uvicorn main:app --app-dir server --reload
@@ -12,25 +74,7 @@ server\venv\Scripts\python.exe -m uvicorn main:app --app-dir server --reload
 
 The health endpoint is available at `http://127.0.0.1:8000/health`.
 
-To run a full interactive interview in the terminal, configure `OPENAI_API_KEY` in `.env`, then run:
-
-```powershell
-server\venv\Scripts\python.exe -m server.interviewer_cli --role "backend intern" --difficulty medium --max-questions 10
-```
-
-The terminal flow asks questions, evaluates each answer with the technical and HR agents, and prints the Coach report at the question limit. Type `/quit` to end early. Use `--rubric` to choose another rubric JSON file.
-
-The answer workflow asks a focused follow-up when the technical score is 2 or lower. A technical score of 4 or higher together with an average HR score of 4 or higher raises interview difficulty by one level. Sessions default to 10 answered questions; reaching the limit returns a report-ready result without another question.
-
-The evaluator calibration samples are in `server/evaluation_sets/backend_intern.json`. They contain five strong, five average, and five weak backend-intern answers with expected scores; validate the dataset with `server\venv\Scripts\python.exe -m unittest server.tests.test_evaluation_dataset`.
-
-Run the evaluator calibration script from the repository root with `server\venv\Scripts\python.exe -m server.evaluate_dataset`. It evaluates all samples, checks that mean scores follow strong > average > weak, then evaluates the same strong answer five times total and passes consistency when the repeated scores have a range of at most one point. Set `OPENAI_API_KEY` in `.env` before running; use `--repeat-sample-id` or `--max-score-range` to adjust the repeat check.
-
-The session API provides `POST /api/sessions` to create a session, `POST /api/sessions/{id}/answer` to submit an answer, `POST /api/sessions/{id}/finish` to generate and save the Coach report, `GET /api/sessions/{id}/report` to retrieve it, and `GET /api/sessions` to list sessions. Session creation accepts a role, difficulty, question limit, focus, and rubric name (`backend_intern` by default). Focus can be `Balanced interview` or a criterion from the chosen rubric.
-
-## Frontend
-
-The React + TypeScript frontend uses Vite, Axios for HTTP requests, and Recharts for data visualizations. From the repository root, install dependencies and start the development server with:
+### Frontend
 
 ```powershell
 cd client
@@ -38,4 +82,71 @@ npm install
 npm run dev
 ```
 
-Run `npm run build` in `client` to type-check and create a production build.
+The Vite app runs at `http://localhost:5173` and proxies `/api` to `http://127.0.0.1:8000`.
+
+Useful frontend commands:
+
+```powershell
+npm run build
+npm run lint
+```
+
+## Terminal interview
+
+Run the full interactive flow:
+
+```powershell
+server\venv\Scripts\python.exe -m server.interviewer_cli --role "backend intern" --difficulty medium --max-questions 10
+```
+
+Type `/quit` to end early. Use `--rubric` to select another rubric JSON file.
+
+## API
+
+- `POST /api/sessions` creates a session
+- `POST /api/sessions/{id}/answer` submits an answer
+- `POST /api/sessions/{id}/finish` generates and stores the Coach report
+- `GET /api/sessions/{id}/report` retrieves a report
+- `GET /api/sessions` lists session summaries
+
+Session creation accepts `role`, `difficulty`, `max_questions`, `focus`, and `rubric_name`. The available rubric names are `backend_intern`, `frontend_intern`, and `ai_intern`.
+
+## Evaluation
+
+The backend-intern calibration set contains 15 samples:
+
+- 5 strong answers
+- 5 average answers
+- 5 weak answers
+- 5 topics: API design, data modeling, debugging, testing, and password security
+
+The dataset is stored at `server/evaluation_sets/backend_intern.json`.
+
+Validate the dataset structure and category split:
+
+```powershell
+server\venv\Scripts\python.exe -m unittest server.tests.test_evaluation_dataset
+```
+
+Run the live evaluation calibration script:
+
+```powershell
+server\venv\Scripts\python.exe -m server.evaluate_dataset
+```
+
+The script:
+
+1. evaluates all 15 samples;
+2. checks the intended ordering: strong mean score > average mean score > weak mean score;
+3. evaluates one identical answer five times; and
+4. passes consistency when the repeated score range is no more than one point.
+
+Use `--repeat-sample-id` and `--max-score-range` to change repeat behavior. Live calibration requires `OPENAI_API_KEY`; mocked evaluator checks cover ordering and consistency without making API calls.
+
+## Validation results
+
+- Backend test suite: 37 tests passing
+- Frontend production build: passing
+- Frontend lint: passing
+- Evaluation dataset integrity: 15 samples, split 5 strong / 5 average / 5 weak
+- Prompt tuning: technical, communication, and Coach prompts use explicit score anchors and evidence requirements
