@@ -153,11 +153,47 @@ function App() {
   const [historyWarning, setHistoryWarning] = useState('')
   const [selectedHistorySession, setSelectedHistorySession] = useState<SessionSummary | null>(null)
   const [historyReport, setHistoryReport] = useState<CoachReport | null>(null)
+  const [questionElapsedSeconds, setQuestionElapsedSeconds] = useState(0)
+  const questionStartedAtRef = useRef<number | null>(null)
+  const questionElapsedBaseRef = useRef(0)
   const chatEndRef = useRef<HTMLDivElement>(null)
+  const currentQuestion = messages.filter((message) => message.role === 'interviewer').length
+  const currentInterviewerMessage = [...messages].reverse().find((message) => message.role === 'interviewer')
+  const activeSessionId = session?.id
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages, loading])
+
+  useEffect(() => {
+    if (!activeSessionId || complete || loading || currentQuestion === 0) return
+
+    const intervalId = window.setInterval(() => {
+      const startedAt = questionStartedAtRef.current
+      if (startedAt !== null) {
+        setQuestionElapsedSeconds(
+          questionElapsedBaseRef.current + Math.floor((Date.now() - startedAt) / 1000),
+        )
+      }
+    }, 1000)
+
+    return () => window.clearInterval(intervalId)
+  }, [activeSessionId, complete, loading, currentQuestion])
+
+  function startQuestionTimer() {
+    questionElapsedBaseRef.current = 0
+    questionStartedAtRef.current = Date.now()
+    setQuestionElapsedSeconds(0)
+  }
+
+  function pauseQuestionTimer() {
+    const startedAt = questionStartedAtRef.current
+    if (startedAt === null) return
+
+    questionElapsedBaseRef.current += Math.floor((Date.now() - startedAt) / 1000)
+    questionStartedAtRef.current = null
+    setQuestionElapsedSeconds(questionElapsedBaseRef.current)
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -179,6 +215,7 @@ function App() {
       setComplete(false)
       setReport(null)
       setAnswer('')
+      startQuestionTimer()
     } catch (requestError: unknown) {
       setError(getErrorMessage(requestError))
     } finally {
@@ -190,6 +227,7 @@ function App() {
     event.preventDefault()
     if (!session || !answer.trim() || loading || complete) return
 
+    pauseQuestionTimer()
     setLoading(true)
     setError('')
     try {
@@ -212,7 +250,11 @@ function App() {
       setAnsweredCount((count) => count + 1)
       setComplete(response.data.report_ready)
       setAnswer('')
+      if (response.data.next_question) {
+        startQuestionTimer()
+      }
     } catch (requestError: unknown) {
+      questionStartedAtRef.current = Date.now()
       setError(getErrorMessage(requestError))
     } finally {
       setLoading(false)
@@ -233,6 +275,9 @@ function App() {
       setError(getErrorMessage(requestError))
     } finally {
       setReportLoading(false)
+      questionElapsedBaseRef.current = 0
+      questionStartedAtRef.current = null
+      setQuestionElapsedSeconds(0)
     }
   }
 
@@ -327,9 +372,11 @@ function App() {
   }
 
   const selectedDifficulty = difficulties.find((option) => option.value === difficulty)
-  const currentQuestion = messages.filter((message) => message.role === 'interviewer').length
-  const currentInterviewerMessage = [...messages].reverse().find((message) => message.role === 'interviewer')
   const evaluations = messages.flatMap((message) => message.evaluation ? [message.evaluation] : [])
+  const formattedQuestionTime = [
+    Math.floor(questionElapsedSeconds / 60),
+    questionElapsedSeconds % 60,
+  ].map((part) => String(part).padStart(2, '0')).join(':')
   const technicalAverage = evaluations.length
     ? evaluations.reduce((total, evaluation) => total + evaluation.technical_evaluation.score, 0) / evaluations.length
     : null
@@ -677,9 +724,15 @@ function App() {
                   <p className="card-subtitle">{session.role} · {selectedDifficulty?.label ?? session.difficulty}</p>
                 </div>
                 {!complete && (
-                  <span className="question-progress">
-                    Question {Math.min(currentQuestion, session.max_questions)} of {session.max_questions}
-                  </span>
+                  <div className="chat-meta">
+                    <span className="question-timer" aria-label={`Time on this question: ${formattedQuestionTime}`}>
+                      <span className="timer-icon" aria-hidden="true">◷</span>
+                      <span aria-hidden="true">{formattedQuestionTime}</span>
+                    </span>
+                    <span className="question-progress">
+                      Question {Math.min(currentQuestion, session.max_questions)} of {session.max_questions}
+                    </span>
+                  </div>
                 )}
               </div>
 

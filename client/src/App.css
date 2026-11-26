@@ -586,9 +586,38 @@
   margin: 6px 0 0;
 }
 
+.chat-meta {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  margin-top: 21px;
+}
+
+.question-timer {
+  min-width: 62px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 8px;
+  border: 1px solid #e8ece6;
+  border-radius: 20px;
+  color: #64776a;
+  background: #fff;
+  font-variant-numeric: tabular-nums;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.timer-icon {
+  color: #779482;
+  font-size: 13px;
+  line-height: 1;
+}
+
 .question-progress {
   flex: 0 0 auto;
-  margin-top: 21px;
   padding: 7px 9px;
   border-radius: 20px;
   color: #527060;
@@ -1532,5 +1561,13 @@
 
   .step-item {
     font-size: 7px;
+  }
+
+  .chat-heading {
+    flex-wrap: wrap;
+  }
+
+  .chat-meta {
+    margin-top: 0;
   }
 }
