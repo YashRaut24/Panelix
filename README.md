@@ -1,12 +1,12 @@
-# Terravyn
+# Panelix
 
-Terravyn is an adaptive, AI-assisted interview practice platform. A candidate chooses a role, level, question limit, and rubric focus, then answers one question at a time while technical and communication evaluators analyze each response.
+Panelix is an adaptive, AI-assisted interview practice platform. A candidate chooses a role, level, question limit, and rubric focus, then answers one question at a time while technical and communication evaluators analyze each response.
 
 The app turns repeated practice into a persistent coaching record with session history, overall and sub-scores, ideal answers, and a seven-day improvement plan.
 
 ## Problem
 
-Candidates often practice interview questions without specific, consistent feedback. General advice does not identify the exact missed points in a technical answer or separate communication quality from technical correctness. Terravyn addresses this by storing the interview state, evaluating answers against a role-specific rubric, routing to follow-ups or harder questions, and producing an evidence-based final report.
+Candidates often practice interview questions without specific, consistent feedback. General advice does not identify the exact missed points in a technical answer or separate communication quality from technical correctness. Panelix addresses this by storing the interview state, evaluating answers against a role-specific rubric, routing to follow-ups or harder questions, and producing an evidence-based final report.
 
 ## Agent roles
 
@@ -31,15 +31,15 @@ Candidates often practice interview questions without specific, consistent feedb
 
 ### Interview setup
 
-![Terravyn interview setup](docs/screenshots/setup.png)
+![Panelix interview setup](docs/screenshots/setup.png)
 
 ### Interview chat
 
-![Terravyn interview chat](docs/screenshots/interview-chat.png)
+![Panelix interview chat](docs/screenshots/interview-chat.png)
 
 ### Interview report
 
-![Terravyn interview report](docs/screenshots/report.png)
+![Panelix interview report](docs/screenshots/report.png)
 
 ## Setup
 
@@ -58,7 +58,7 @@ Copy the environment template and set local values:
 Copy-Item .env.example .env
 ```
 
-The server supports `MONGODB_URI`, `MONGODB_DATABASE`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. MongoDB defaults to `mongodb://localhost:27017` and the database defaults to `terravyn`.
+The server supports `MONGODB_URI`, `MONGODB_DATABASE`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. MongoDB defaults to `mongodb://localhost:27017` and the database defaults to `panelix`.
 
 Create or activate the existing virtual environment and install dependencies:
 
