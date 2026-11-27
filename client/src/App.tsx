@@ -402,11 +402,11 @@ function App() {
         <button
           className="wordmark wordmark-button"
           type="button"
-          aria-label="Panelix home"
+          aria-label="Terravyn home"
           onClick={resetInterview}
         >
-          <span className="wordmark-icon" aria-hidden="true">P</span>
-          panelix
+          <span className="wordmark-icon" aria-hidden="true">T</span>
+          terravyn
         </button>
         <div className="topbar-actions">
           {view === 'studio' && (
@@ -740,7 +740,7 @@ function App() {
                 {messages.map((message, index) => (
                   <div className={`chat-message ${message.role}`} key={`${message.role}-${index}`}>
                     <span className="message-author">
-                      {message.role === 'interviewer' ? 'Panelix' : 'You'}
+                      {message.role === 'interviewer' ? 'Terravyn' : 'You'}
                     </span>
                     <p className="message-bubble">{message.content}</p>
                     {message.evaluation && (
@@ -769,7 +769,7 @@ function App() {
                 ))}
                 {loading && (
                   <div className="chat-message interviewer typing-message" role="status" aria-label="Interviewer is thinking">
-                    <span className="message-author">Panelix</span>
+                    <span className="message-author">Terravyn</span>
                     <span className="typing-indicator" aria-hidden="true">
                       <span /><span /><span />
                     </span>
@@ -924,7 +924,7 @@ function App() {
       </section>
 
       <footer className="page-footer">
-        <span>© 2026 Panelix</span>
+        <span>© 2026 Terravyn</span>
         <span>Thoughtful practice. Meaningful progress.</span>
       </footer>
     </main>
