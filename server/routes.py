@@ -13,9 +13,10 @@ from .agents.hr_agent import HREvaluation
 from .agents.interviewer import InterviewQuestion, ask_question
 from .agents.technical_evaluator import TechnicalEvaluation
 from .orchestrator import OrchestrationResult, process_answer
-from .schemas import Difficulty, Rubric, Session, TranscriptMessage
+from .schemas import Difficulty, Rubric, RubricCriterion, Session, TranscriptMessage
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+rubrics_router = APIRouter(prefix="/api/rubrics", tags=["rubrics"])
 RUBRICS_DIR = Path(__file__).resolve().parent / "rubrics"
 
 
@@ -57,6 +58,12 @@ class SessionSummary(BaseModel):
     question_count: int
     max_questions: int
     finished: bool
+
+
+class RubricOption(BaseModel):
+    id: str
+    name: str
+    criteria: list[RubricCriterion]
 
 
 def get_sessions_collection() -> Collection[dict[str, Any]]:
@@ -256,3 +263,21 @@ def list_sessions(collection: SessionsCollection) -> list[SessionSummary]:
             )
         )
     return summaries
+
+
+@rubrics_router.get("", response_model=list[RubricOption])
+def list_rubrics() -> list[RubricOption]:
+    rubrics: list[RubricOption] = []
+    for rubric_path in sorted(RUBRICS_DIR.glob("*.json")):
+        rubric_id = rubric_path.stem
+        if not rubric_id.isidentifier():
+            continue
+        rubric = _load_rubric(rubric_id)
+        rubrics.append(
+            RubricOption(
+                id=rubric_id,
+                name=rubric.name,
+                criteria=rubric.criteria,
+            )
+        )
+    return rubrics

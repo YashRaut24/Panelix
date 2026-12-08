@@ -262,6 +262,36 @@ class SessionRoutesTests(unittest.TestCase):
                 self.assertEqual(created["focus"], focus)
                 self.assertEqual(created["asked_topics"], [focus])
 
+    def test_lists_rubrics_and_creates_session_with_each_rubric_criterion(self) -> None:
+        rubrics_response = self.client.get("/api/rubrics")
+        self.assertEqual(rubrics_response.status_code, 200, rubrics_response.text)
+        rubrics = rubrics_response.json()
+        self.assertEqual(
+            [rubric["id"] for rubric in rubrics],
+            ["ai_intern", "backend_intern", "frontend_intern"],
+        )
+        for rubric in rubrics:
+            self.assertTrue(rubric["name"])
+            self.assertGreater(len(rubric["criteria"]), 0)
+            first_criterion = rubric["criteria"][0]["name"]
+            with patch(
+                "server.routes.ask_question",
+                return_value=InterviewQuestion(
+                    question=f"Question on {first_criterion}?",
+                    topic=first_criterion,
+                ),
+            ):
+                session_response = self.client.post(
+                    "/api/sessions",
+                    json={
+                        "role": rubric["name"],
+                        "rubric_name": rubric["id"],
+                        "focus": first_criterion,
+                    },
+                )
+            self.assertEqual(session_response.status_code, 201, session_response.text)
+            self.assertEqual(session_response.json()["focus"], first_criterion)
+
     def test_rejects_focus_not_in_selected_rubric(self) -> None:
         response = self.client.post(
             "/api/sessions",

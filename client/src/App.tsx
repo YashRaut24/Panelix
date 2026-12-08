@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   CartesianGrid,
   Line,
@@ -11,41 +11,94 @@ import {
 } from 'recharts'
 import './App.css'
 
-const focusOptions = [
-  'Balanced interview',
-  'Programming fundamentals',
-  'HTML and accessibility',
-  'CSS and responsive design',
-  'JavaScript fundamentals',
-  'Component architecture',
-  'State and data fetching',
-  'Testing and debugging',
-  'Performance and web standards',
-  'Python and programming fundamentals',
-  'Data and preprocessing',
-  'Machine learning concepts',
-  'LLM application design',
-  'Evaluation and experimentation',
-  'Responsible AI',
-  'API and HTTP fundamentals',
-  'Data modeling and databases',
-  'Problem solving and debugging',
-  'Testing and code quality',
-  'Security and reliability basics',
-  'Communication and learning',
+const BALANCED_FOCUS = 'Balanced interview'
+
+type RubricCriterion = {
+  name: string
+  description: string
+  weight: number
+}
+
+type RubricOption = {
+  id: string
+  name: string
+  criteria: RubricCriterion[]
+}
+
+const FALLBACK_RUBRICS: RubricOption[] = [
+  {
+    id: 'backend_intern',
+    name: 'Backend Intern',
+    criteria: [
+      { name: 'Programming fundamentals', description: '', weight: 0.2 },
+      { name: 'API and HTTP fundamentals', description: '', weight: 0.15 },
+      { name: 'Data modeling and databases', description: '', weight: 0.15 },
+      { name: 'Problem solving and debugging', description: '', weight: 0.2 },
+      { name: 'Testing and code quality', description: '', weight: 0.15 },
+      { name: 'Security and reliability basics', description: '', weight: 0.1 },
+      { name: 'Communication and learning', description: '', weight: 0.05 },
+    ],
+  },
+  {
+    id: 'frontend_intern',
+    name: 'Frontend Intern',
+    criteria: [
+      { name: 'HTML and accessibility', description: '', weight: 0.2 },
+      { name: 'CSS and responsive design', description: '', weight: 0.18 },
+      { name: 'JavaScript fundamentals', description: '', weight: 0.18 },
+      { name: 'Component architecture', description: '', weight: 0.16 },
+      { name: 'State and data fetching', description: '', weight: 0.12 },
+      { name: 'Testing and debugging', description: '', weight: 0.11 },
+      { name: 'Performance and web standards', description: '', weight: 0.05 },
+    ],
+  },
+  {
+    id: 'ai_intern',
+    name: 'AI Intern',
+    criteria: [
+      { name: 'Python and programming fundamentals', description: '', weight: 0.16 },
+      { name: 'Data and preprocessing', description: '', weight: 0.16 },
+      { name: 'Machine learning concepts', description: '', weight: 0.18 },
+      { name: 'LLM application design', description: '', weight: 0.16 },
+      { name: 'Evaluation and experimentation', description: '', weight: 0.14 },
+      { name: 'Responsible AI', description: '', weight: 0.1 },
+      { name: 'Communication and learning', description: '', weight: 0.1 },
+    ],
+  },
 ]
 
-function getRubricName(role: string): 'frontend_intern' | 'ai_intern' | 'backend_intern' {
+function inferRubricId(role: string, rubrics: RubricOption[]): string | null {
   const normalizedRole = role.toLowerCase()
-  if (normalizedRole.includes('frontend') || normalizedRole.includes('front-end')) {
+  const availableIds = new Set(rubrics.map((rubric) => rubric.id))
+
+  if (
+    availableIds.has('frontend_intern')
+    && (normalizedRole.includes('frontend') || normalizedRole.includes('front-end'))
+  ) {
     return 'frontend_intern'
   }
   if (
-    /\b(ai|artificial intelligence|machine learning)\b/.test(normalizedRole)
+    availableIds.has('ai_intern')
+    && /\b(ai|artificial intelligence|machine learning)\b/.test(normalizedRole)
   ) {
     return 'ai_intern'
   }
-  return 'backend_intern'
+  if (
+    availableIds.has('backend_intern')
+    && (normalizedRole.includes('backend') || normalizedRole.includes('back-end'))
+  ) {
+    return 'backend_intern'
+  }
+
+  const matched = rubrics.find((rubric) => (
+    normalizedRole.includes(rubric.name.toLowerCase())
+    || normalizedRole.includes(rubric.id.replace(/_/g, ' ').toLowerCase())
+  ))
+  return matched ? matched.id : null
+}
+
+function getFocusOptionsForRubric(rubric: RubricOption | undefined): string[] {
+  return [BALANCED_FOCUS, ...(rubric?.criteria.map((criterion) => criterion.name) ?? [])]
 }
 
 const difficulties = [
@@ -133,9 +186,11 @@ function getErrorMessage(error: unknown): string {
 
 function App() {
   const [role, setRole] = useState('Backend Intern')
+  const [rubrics, setRubrics] = useState<RubricOption[]>(FALLBACK_RUBRICS)
+  const [rubricName, setRubricName] = useState('backend_intern')
   const [difficulty, setDifficulty] = useState<Difficulty>('medium')
   const [questionCount, setQuestionCount] = useState(10)
-  const [focus, setFocus] = useState(focusOptions[0])
+  const [focus, setFocus] = useState(BALANCED_FOCUS)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [session, setSession] = useState<Session | null>(null)
@@ -160,6 +215,36 @@ function App() {
   const currentQuestion = messages.filter((message) => message.role === 'interviewer').length
   const currentInterviewerMessage = [...messages].reverse().find((message) => message.role === 'interviewer')
   const activeSessionId = session?.id
+  const activeRubric = rubrics.find((item) => item.id === rubricName) ?? rubrics[0]
+  const focusOptions = useMemo(
+    () => getFocusOptionsForRubric(activeRubric),
+    [activeRubric],
+  )
+  const selectedFocus = focusOptions.includes(focus) ? focus : BALANCED_FOCUS
+
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadRubrics() {
+      try {
+        const response = await axios.get<RubricOption[]>('/api/rubrics')
+        if (cancelled || response.data.length === 0) return
+        setRubrics(response.data)
+        setRubricName((currentId) => (
+          response.data.some((item) => item.id === currentId)
+            ? currentId
+            : response.data[0].id
+        ))
+      } catch {
+        // Keep built-in per-rubric fallback definitions if rubric discovery is unavailable.
+      }
+    }
+
+    loadRubrics()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -195,19 +280,38 @@ function App() {
     setQuestionElapsedSeconds(questionElapsedBaseRef.current)
   }
 
+  function handleRubricChange(nextRubricId: string) {
+    setRubricName(nextRubricId)
+    const nextRubric = rubrics.find((item) => item.id === nextRubricId)
+    const validFocuses = new Set(getFocusOptionsForRubric(nextRubric))
+    if (!validFocuses.has(focus)) {
+      setFocus(BALANCED_FOCUS)
+    }
+  }
+
+  function handleRoleChange(nextRole: string) {
+    setRole(nextRole)
+    const inferredRubricId = inferRubricId(nextRole, rubrics)
+    if (inferredRubricId && inferredRubricId !== rubricName) {
+      handleRubricChange(inferredRubricId)
+    }
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setLoading(true)
     setError('')
     setSession(null)
 
+    const selectedRubricId = activeRubric?.id ?? rubricName
+
     try {
       const response = await axios.post<Session>('/api/sessions', {
         role,
         difficulty,
         max_questions: questionCount,
-        focus,
-        rubric_name: getRubricName(role),
+        focus: selectedFocus,
+        rubric_name: selectedRubricId,
       })
       setSession(response.data)
       setMessages(response.data.transcript)
@@ -843,12 +947,29 @@ function App() {
                     name="role"
                     type="text"
                     value={role}
-                    onChange={(event) => setRole(event.target.value)}
+                    onChange={(event) => handleRoleChange(event.target.value)}
                     placeholder="e.g. Backend intern"
                     minLength={1}
                     maxLength={120}
                     required
                   />
+                </div>
+
+                <div className="field-group">
+                  <label className="field-label" htmlFor="rubric">Interview track</label>
+                  <div className="input-wrap select-wrap">
+                    <select
+                      id="rubric"
+                      name="rubric"
+                      value={activeRubric?.id ?? rubricName}
+                      onChange={(event) => handleRubricChange(event.target.value)}
+                    >
+                      {rubrics.map((item) => (
+                        <option key={item.id} value={item.id}>{item.name}</option>
+                      ))}
+                    </select>
+                    <span className="select-chevron" aria-hidden="true">⌄</span>
+                  </div>
                 </div>
 
                 <fieldset className="field-group">
@@ -898,7 +1019,7 @@ function App() {
                     <select
                       id="focus"
                       name="focus"
-                      value={focus}
+                      value={selectedFocus}
                       onChange={(event) => setFocus(event.target.value)}
                     >
                       {focusOptions.map((option) => (
