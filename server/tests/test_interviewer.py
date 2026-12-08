@@ -77,6 +77,28 @@ class AskQuestionTests(unittest.TestCase):
 
         self.assertEqual(follow_up.topic, "API fundamentals")
 
+    def test_allows_revisiting_topic_after_all_rubric_criteria_are_covered(self) -> None:
+        state = SharedState(
+            role="backend intern",
+            asked_topics=["API fundamentals", "Testing and code quality"],
+            question_count=2,
+        )
+        response = {
+            "question": "How does HTTP idempotency apply to PUT vs POST?",
+            "topic": "API fundamentals",
+        }
+        with patch.object(
+            interviewer,
+            "generate_response",
+            return_value=response,
+        ) as generate_response:
+            question = interviewer.ask_question(state, make_rubric())
+
+        self.assertEqual(question.question, response["question"])
+        self.assertEqual(question.topic, "API fundamentals")
+        context = json.loads(generate_response.call_args.args[1][0]["content"])
+        self.assertEqual(context["remaining_topics"], [])
+
     def test_rejects_topic_not_in_rubric(self) -> None:
         with patch.object(
             interviewer,

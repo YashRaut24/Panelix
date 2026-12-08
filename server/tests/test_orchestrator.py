@@ -299,6 +299,61 @@ class ProcessAnswerTests(unittest.TestCase):
         self.assertEqual(state.question_count, 0)
         ask_question.assert_not_called()
 
+    def test_continues_beyond_rubric_criteria_count_without_follow_up(self) -> None:
+        rubric = make_rubric()
+        state = SharedState(
+            role="backend intern",
+            asked_topics=[criterion.name for criterion in rubric.criteria],
+            question_count=len(rubric.criteria),
+            max_questions=len(rubric.criteria) + 2,
+            transcript=[
+                TranscriptMessage(
+                    role="interviewer",
+                    content="How would you index a foreign key column?",
+                )
+            ],
+        )
+        technical = TechnicalEvaluation(
+            score=3,
+            missed_points=["Did not mention write overhead."],
+            ideal_answer="Indexes speed up reads at the cost of write overhead.",
+        )
+        hr = HREvaluation(
+            structure_score=4,
+            clarity_score=4,
+            confidence_score=4,
+            feedback="Clear explanation.",
+        )
+        with (
+            patch.object(orchestrator, "evaluate_answer", return_value=technical),
+            patch.object(orchestrator, "evaluate_communication", return_value=hr),
+            patch(
+                "server.agents.interviewer.generate_response",
+                return_value={
+                    "question": "How do you design idempotent POST endpoints?",
+                    "topic": "API fundamentals",
+                },
+            ),
+        ):
+            result = orchestrator.process_answer(
+                state,
+                "How would you index a foreign key column?",
+                "An index speeds up lookups on the foreign key.",
+                rubric,
+            )
+
+        self.assertFalse(result.follow_up)
+        self.assertFalse(result.report_ready)
+        self.assertEqual(
+            result.next_question,
+            "How do you design idempotent POST endpoints?",
+        )
+        self.assertEqual(state.question_count, len(rubric.criteria) + 1)
+        self.assertEqual(
+            state.asked_topics,
+            [criterion.name for criterion in rubric.criteria],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
