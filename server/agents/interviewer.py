@@ -1,9 +1,17 @@
 import json
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from ..llm import generate_response
 from ..schemas import Rubric, SharedState
+
+
+def _strip_text(value: object) -> object:
+    return value.strip() if isinstance(value, str) else value
+
+
+InterviewerText = Annotated[str, BeforeValidator(_strip_text), Field(min_length=1)]
 
 INTERVIEWER_PROMPT = """\
 You are an interviewer. Ask exactly one relevant next interview question,
@@ -30,8 +38,44 @@ Return a JSON object with exactly two non-empty string fields: "question" and
 class InterviewQuestion(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    question: str = Field(min_length=1)
-    topic: str = Field(min_length=1)
+    question: InterviewerText
+    topic: InterviewerText
+
+
+def _validate_interview_question(
+    payload: object,
+    *,
+    state: SharedState,
+    rubric: Rubric,
+    remaining_topics: list[str],
+    follow_up: bool,
+) -> InterviewQuestion:
+    if not isinstance(payload, dict):
+        raise TypeError("The interviewer expected a JSON object")
+
+    result = InterviewQuestion.model_validate(payload)
+    canonical_topics = {
+        criterion.name.casefold(): criterion.name
+        for criterion in rubric.criteria
+    }
+    topic = canonical_topics.get(result.topic.casefold(), result.topic)
+
+    criterion_names = {criterion.name for criterion in rubric.criteria}
+    if topic not in criterion_names:
+        raise ValueError("The interviewer topic must match a rubric criterion")
+    if (
+        not state.asked_topics
+        and state.focus != "Balanced interview"
+        and topic != state.focus
+    ):
+        raise ValueError("The first interviewer topic must match the selected focus")
+    if follow_up:
+        if topic not in state.asked_topics:
+            raise ValueError("A follow-up must use a previously asked topic")
+    elif remaining_topics and topic in state.asked_topics:
+        raise ValueError("The interviewer repeated an already asked topic")
+
+    return InterviewQuestion(question=result.question, topic=topic)
 
 
 def ask_question(
@@ -59,31 +103,28 @@ def ask_question(
             message.model_dump() for message in state.transcript
         ],
     }
+
+    def validate_response(payload: dict[str, object]) -> InterviewQuestion:
+        return _validate_interview_question(
+            payload,
+            state=state,
+            rubric=rubric,
+            remaining_topics=remaining_topics,
+            follow_up=follow_up,
+        )
+
     response = generate_response(
         INTERVIEWER_PROMPT,
         [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         output_format="json",
+        response_model=InterviewQuestion,
+        validator=validate_response,
+        temperature=0.3,
     )
-    if not isinstance(response, dict):
-        raise TypeError("The interviewer expected a JSON object")
-
-    result = InterviewQuestion.model_validate(response)
-    if not result.question.strip() or not result.topic.strip():
-        raise ValueError("The interviewer question and topic must not be blank")
-
-    criterion_names = {criterion.name for criterion in rubric.criteria}
-    if result.topic not in criterion_names:
-        raise ValueError("The interviewer topic must match a rubric criterion")
-    if (
-        not state.asked_topics
-        and state.focus != "Balanced interview"
-        and result.topic != state.focus
-    ):
-        raise ValueError("The first interviewer topic must match the selected focus")
-    if follow_up:
-        if result.topic not in state.asked_topics:
-            raise ValueError("A follow-up must use a previously asked topic")
-    elif remaining_topics and result.topic in state.asked_topics:
-        raise ValueError("The interviewer repeated an already asked topic")
-
-    return InterviewQuestion(question=result.question.strip(), topic=result.topic)
+    return _validate_interview_question(
+        response,
+        state=state,
+        rubric=rubric,
+        remaining_topics=remaining_topics,
+        follow_up=follow_up,
+    )

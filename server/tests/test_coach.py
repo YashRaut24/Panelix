@@ -128,6 +128,18 @@ class GenerateCoachReportTests(unittest.TestCase):
                     SharedState(role="backend intern")
                 )
 
+    def test_sorts_out_of_order_seven_day_plan(self) -> None:
+        response = make_report()
+        response["seven_day_plan"] = list(reversed(response["seven_day_plan"]))
+        with patch.object(
+            coach,
+            "generate_response",
+            return_value=response,
+        ):
+            report = coach.generate_coach_report(SharedState(role="backend intern"))
+
+        self.assertEqual([day.day for day in report.seven_day_plan], list(range(1, 8)))
+
         response = make_report()
         response["ideal_answers"] = [{"question": "A question?", "answer": "  "}]
         with patch.object(
@@ -139,6 +151,18 @@ class GenerateCoachReportTests(unittest.TestCase):
                 coach.generate_coach_report(
                     SharedState(role="backend intern")
                 )
+
+    def test_sorts_out_of_order_seven_day_plan(self) -> None:
+        response = make_report()
+        response["seven_day_plan"] = list(reversed(response["seven_day_plan"]))
+        with patch.object(
+            coach,
+            "generate_response",
+            return_value=response,
+        ):
+            report = coach.generate_coach_report(SharedState(role="backend intern"))
+
+        self.assertEqual([day.day for day in report.seven_day_plan], list(range(1, 8)))
 
 
 if __name__ == "__main__":

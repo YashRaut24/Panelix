@@ -99,6 +99,21 @@ class AskQuestionTests(unittest.TestCase):
         context = json.loads(generate_response.call_args.args[1][0]["content"])
         self.assertEqual(context["remaining_topics"], [])
 
+    def test_normalizes_whitespace_and_case_for_rubric_topic(self) -> None:
+        state = SharedState(role="backend intern")
+        with patch.object(
+            interviewer,
+            "generate_response",
+            return_value={
+                "question": "  What is an API?  ",
+                "topic": "  api fundamentals ",
+            },
+        ):
+            question = interviewer.ask_question(state, make_rubric())
+
+        self.assertEqual(question.question, "What is an API?")
+        self.assertEqual(question.topic, "API fundamentals")
+
     def test_rejects_topic_not_in_rubric(self) -> None:
         with patch.object(
             interviewer,

@@ -1,10 +1,12 @@
 import json
+import logging
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Callable, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
+from openai import OpenAIError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pymongo.collection import Collection
 
 from . import db
@@ -12,8 +14,12 @@ from .agents.coach import CoachReport, generate_coach_report
 from .agents.hr_agent import HREvaluation
 from .agents.interviewer import InterviewQuestion, ask_question
 from .agents.technical_evaluator import TechnicalEvaluation
+from .llm import LLMConfigurationError, LLMServiceError
 from .orchestrator import OrchestrationResult, process_answer
 from .schemas import Difficulty, Rubric, RubricCriterion, Session, TranscriptMessage
+
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 rubrics_router = APIRouter(prefix="/api/rubrics", tags=["rubrics"])
@@ -123,6 +129,32 @@ def _persist_state(
         )
 
 
+def _run_llm_step(action: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    try:
+        return action(*args, **kwargs)
+    except LLMConfigurationError as error:
+        logger.error("LLM configuration error: %s", error)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI interviewer service is not configured.",
+        ) from error
+    except (
+        LLMServiceError,
+        OpenAIError,
+        ValidationError,
+        ValueError,
+        TypeError,
+    ) as error:
+        logger.exception("AI step failed: %s", error)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "The AI interviewer could not generate a valid response. "
+                "Please try again."
+            ),
+        ) from error
+
+
 @router.post("", response_model=Session, status_code=status.HTTP_201_CREATED)
 def create_session(
     request: CreateSessionRequest,
@@ -143,7 +175,7 @@ def create_session(
         difficulty=request.difficulty,
         max_questions=request.max_questions,
     )
-    first_question = ask_question(session, rubric)
+    first_question = _run_llm_step(ask_question, session, rubric)
     session.transcript.append(
         TranscriptMessage(role="interviewer", content=first_question.question)
     )
@@ -183,7 +215,8 @@ def submit_answer(
             status_code=409,
             detail="Session has no unanswered interviewer question",
         )
-    result: OrchestrationResult = process_answer(
+    result: OrchestrationResult = _run_llm_step(
+        process_answer,
         session,
         session.transcript[-1].content,
         request.answer,
@@ -224,7 +257,7 @@ def finish_session(
             status_code=409,
             detail="Session must contain at least one answered question",
         )
-    report = generate_coach_report(session)
+    report = _run_llm_step(generate_coach_report, session)
     _persist_state(
         collection,
         session,

@@ -80,6 +80,9 @@ def evaluate_communication(question: str, answer: str) -> HREvaluation:
             }
         ],
         output_format="json",
+        response_model=HREvaluation,
+        validator=HREvaluation.model_validate,
+        temperature=0.0,
     )
     if not isinstance(response, dict):
         raise TypeError("The HR agent expected a JSON object")

@@ -16,7 +16,26 @@ def _strip_text(value: object) -> object:
     return value.strip() if isinstance(value, str) else value
 
 
+def _drop_blank_items(value: object) -> object:
+    if not isinstance(value, list):
+        return value
+    cleaned: list[object] = []
+    for item in value:
+        if isinstance(item, str):
+            stripped = item.strip()
+            if stripped:
+                cleaned.append(stripped)
+        else:
+            cleaned.append(item)
+    return cleaned
+
+
 CoachText = Annotated[str, BeforeValidator(_strip_text), Field(min_length=1)]
+CoachTextList = Annotated[
+    list[CoachText],
+    BeforeValidator(_drop_blank_items),
+    Field(min_length=1),
+]
 
 COACH_PROMPT = """\
 You are an interview coach writing a practical report for the candidate.
@@ -76,16 +95,21 @@ class CoachReport(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     overall_score: int = Field(ge=1, le=5)
-    strengths: list[CoachText] = Field(min_length=1)
-    weaknesses: list[CoachText] = Field(min_length=1)
+    strengths: CoachTextList
+    weaknesses: CoachTextList
     ideal_answers: list[IdealAnswer] = Field(min_length=1)
     seven_day_plan: list[PlanDay] = Field(min_length=7, max_length=7)
 
     @model_validator(mode="after")
     def validate_plan_days(self) -> Self:
         day_numbers = [plan_day.day for plan_day in self.seven_day_plan]
+        if sorted(day_numbers) != list(range(1, 8)):
+            raise ValueError("seven_day_plan must contain days 1 through 7")
         if day_numbers != list(range(1, 8)):
-            raise ValueError("seven_day_plan must contain days 1 through 7 in order")
+            self.seven_day_plan = sorted(
+                self.seven_day_plan,
+                key=lambda plan_day: plan_day.day,
+            )
         return self
 
 
@@ -104,6 +128,9 @@ def generate_coach_report(state: SharedState) -> CoachReport:
         COACH_PROMPT,
         [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         output_format="json",
+        response_model=CoachReport,
+        validator=CoachReport.model_validate,
+        temperature=0.2,
     )
     if not isinstance(response, dict):
         raise TypeError("The Coach expected a JSON object")

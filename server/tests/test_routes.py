@@ -13,6 +13,7 @@ from server.agents.coach import CoachReport
 from server.agents.hr_agent import HREvaluation
 from server.agents.interviewer import InterviewQuestion
 from server.agents.technical_evaluator import TechnicalEvaluation
+from server.llm import LLMConfigurationError, LLMServiceError
 from server.schemas import TranscriptMessage
 
 
@@ -387,6 +388,29 @@ class SessionRoutesTests(unittest.TestCase):
             ).status_code,
             409,
         )
+
+    def test_maps_llm_service_and_configuration_errors_to_502_and_503(self) -> None:
+        with patch(
+            "server.routes.ask_question",
+            side_effect=LLMServiceError("Invalid structured output"),
+        ):
+            bad_gateway = self.client.post(
+                "/api/sessions",
+                json={"role": "backend intern"},
+            )
+        self.assertEqual(bad_gateway.status_code, 502)
+        self.assertIn("try again", bad_gateway.json()["detail"].lower())
+
+        with patch(
+            "server.routes.ask_question",
+            side_effect=LLMConfigurationError("OPENAI_API_KEY is not configured"),
+        ):
+            unavailable = self.client.post(
+                "/api/sessions",
+                json={"role": "backend intern"},
+            )
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertIn("not configured", unavailable.json()["detail"].lower())
 
 
 if __name__ == "__main__":

@@ -94,6 +94,29 @@ class EvaluateAnswerTests(unittest.TestCase):
 
         generate_response.assert_not_called()
 
+    def test_strips_ideal_answer_and_drops_blank_missed_points(self) -> None:
+        response = {
+            "score": 3,
+            "missed_points": ["  ", " Did not mention status codes. "],
+            "ideal_answer": "  A 404 indicates the resource was not found.  ",
+        }
+        with patch.object(
+            technical_evaluator,
+            "generate_response",
+            return_value=response,
+        ):
+            result = technical_evaluator.evaluate_answer(
+                "What does 404 mean?",
+                "It means missing.",
+                make_rubric(),
+            )
+
+        self.assertEqual(result.missed_points, ["Did not mention status codes."])
+        self.assertEqual(
+            result.ideal_answer,
+            "A 404 indicates the resource was not found.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

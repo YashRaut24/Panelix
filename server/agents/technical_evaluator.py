@@ -1,12 +1,39 @@
 import json
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from ..llm import generate_response
 from ..schemas import Rubric
 
-TechnicalEvaluationText = Annotated[str, Field(min_length=1)]
+
+def _strip_text(value: object) -> object:
+    return value.strip() if isinstance(value, str) else value
+
+
+def _clean_points(value: object) -> object:
+    if not isinstance(value, list):
+        return value
+    cleaned: list[object] = []
+    for item in value:
+        if isinstance(item, str):
+            stripped = item.strip()
+            if stripped:
+                cleaned.append(stripped)
+        else:
+            cleaned.append(item)
+    return cleaned
+
+
+TechnicalEvaluationText = Annotated[
+    str,
+    BeforeValidator(_strip_text),
+    Field(min_length=1),
+]
+MissedPointsList = Annotated[
+    list[TechnicalEvaluationText],
+    BeforeValidator(_clean_points),
+]
 
 TECHNICAL_EVALUATOR_PROMPT = """\
 You are a fair technical interviewer evaluating a candidate's answer.
@@ -48,8 +75,24 @@ class TechnicalEvaluation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     score: int
-    missed_points: list[TechnicalEvaluationText]
+    missed_points: MissedPointsList
     ideal_answer: TechnicalEvaluationText
+
+
+def _validate_technical_evaluation(
+    payload: object,
+    rubric: Rubric,
+) -> TechnicalEvaluation:
+    if not isinstance(payload, dict):
+        raise TypeError("The technical evaluator expected a JSON object")
+
+    evaluation = TechnicalEvaluation.model_validate(payload)
+    if not rubric.min_score <= evaluation.score <= rubric.max_score:
+        raise ValueError(
+            "score must be within the rubric range "
+            f"{rubric.min_score} to {rubric.max_score}"
+        )
+    return evaluation
 
 
 def evaluate_answer(
@@ -73,14 +116,8 @@ def evaluate_answer(
         TECHNICAL_EVALUATOR_PROMPT,
         [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
         output_format="json",
+        response_model=TechnicalEvaluation,
+        validator=lambda payload: _validate_technical_evaluation(payload, rubric),
+        temperature=0.0,
     )
-    if not isinstance(response, dict):
-        raise TypeError("The technical evaluator expected a JSON object")
-
-    evaluation = TechnicalEvaluation.model_validate(response)
-    if not rubric.min_score <= evaluation.score <= rubric.max_score:
-        raise ValueError(
-            "score must be within the rubric range "
-            f"{rubric.min_score} to {rubric.max_score}"
-        )
-    return evaluation
+    return _validate_technical_evaluation(response, rubric)
