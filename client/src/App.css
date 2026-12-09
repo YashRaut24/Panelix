@@ -800,15 +800,56 @@
 
 .answer-form-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
   margin-top: 10px;
 }
 
 .answer-form-footer > span {
   color: #9aa29b;
   font-size: 9px;
+}
+
+.answer-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.secondary-button {
+  height: 40px;
+  padding: 0 13px;
+  border: 1px solid #d5e0d7;
+  border-radius: 5px;
+  color: #416050;
+  background: #f6f9f6;
+  font-size: 11px;
+  font-weight: 600;
+  transition: border-color 150ms ease, background 150ms ease;
+}
+
+.secondary-button:hover:not(:disabled) {
+  border-color: #9bb8a5;
+  background: #edf4ee;
+}
+
+.secondary-button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.exit-button {
+  padding: 0 8px;
+  height: 40px;
+  color: #6b7b71;
+  font-size: 11px;
+}
+
+.exit-button:hover:not(:disabled) {
+  color: var(--ink);
 }
 
 .send-button {

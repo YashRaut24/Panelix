@@ -251,7 +251,7 @@ function App() {
   }, [messages, loading])
 
   useEffect(() => {
-    if (!activeSessionId || complete || loading || currentQuestion === 0) return
+    if (!activeSessionId || complete || loading || reportLoading || currentQuestion === 0) return
 
     const intervalId = window.setInterval(() => {
       const startedAt = questionStartedAtRef.current
@@ -263,7 +263,7 @@ function App() {
     }, 1000)
 
     return () => window.clearInterval(intervalId)
-  }, [activeSessionId, complete, loading, currentQuestion])
+  }, [activeSessionId, complete, loading, reportLoading, currentQuestion])
 
   function startQuestionTimer() {
     questionElapsedBaseRef.current = 0
@@ -329,7 +329,7 @@ function App() {
 
   async function handleAnswerSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!session || !answer.trim() || loading || complete) return
+    if (!session || !answer.trim() || loading || reportLoading || complete) return
 
     pauseQuestionTimer()
     setLoading(true)
@@ -366,22 +366,27 @@ function App() {
   }
 
   async function handleFinishInterview() {
-    if (!session || reportLoading) return
+    if (!session || loading || reportLoading || answeredCount < 1) return
 
+    pauseQuestionTimer()
     setReportLoading(true)
     setError('')
     try {
       const response = await axios.post<{ id: string; report: CoachReport }>(
         `/api/sessions/${session.id}/finish`,
       )
+      setComplete(true)
       setReport(response.data.report)
-    } catch (requestError: unknown) {
-      setError(getErrorMessage(requestError))
-    } finally {
-      setReportLoading(false)
       questionElapsedBaseRef.current = 0
       questionStartedAtRef.current = null
       setQuestionElapsedSeconds(0)
+    } catch (requestError: unknown) {
+      if (!complete) {
+        questionStartedAtRef.current = Date.now()
+      }
+      setError(getErrorMessage(requestError))
+    } finally {
+      setReportLoading(false)
     }
   }
 
@@ -917,15 +922,40 @@ function App() {
                     placeholder="Take a moment to think, then write your answer…"
                     rows={3}
                     autoFocus
-                    disabled={loading || !currentInterviewerMessage}
+                    disabled={loading || reportLoading || !currentInterviewerMessage}
                     required
                   />
                   <div className="answer-form-footer">
                     <span>Enter to send · Shift + Enter for a new line</span>
-                    <button className="submit-button send-button" type="submit" disabled={loading || !answer.trim()}>
-                      <span>{loading ? 'Thinking…' : 'Send answer'}</span>
-                      {!loading && <span className="button-arrow" aria-hidden="true">↗</span>}
-                    </button>
+                    <div className="answer-form-actions">
+                      {answeredCount >= 1 ? (
+                        <button
+                          className="secondary-button"
+                          type="button"
+                          onClick={handleFinishInterview}
+                          disabled={loading || reportLoading}
+                        >
+                          {reportLoading ? 'Creating report…' : 'End & get report'}
+                        </button>
+                      ) : (
+                        <button
+                          className="text-button exit-button"
+                          type="button"
+                          onClick={resetInterview}
+                          disabled={loading || reportLoading}
+                        >
+                          Exit interview
+                        </button>
+                      )}
+                      <button
+                        className="submit-button send-button"
+                        type="submit"
+                        disabled={loading || reportLoading || !answer.trim()}
+                      >
+                        <span>{loading ? 'Thinking…' : 'Send answer'}</span>
+                        {!loading && <span className="button-arrow" aria-hidden="true">↗</span>}
+                      </button>
+                    </div>
                   </div>
                 </form>
               )}
