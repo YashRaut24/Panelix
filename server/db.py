@@ -20,6 +20,6 @@ db = client[database_name]
 def ensure_indexes() -> None:
     try:
         db["users"].create_index("email", unique=True)
-        db["sessions"].create_index("user_id")
+        db["sessions"].create_index([("user_id", 1), ("created_at", -1)])
     except PyMongoError as error:
         logger.warning("Could not ensure MongoDB indexes on startup: %s", error)

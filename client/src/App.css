@@ -1413,6 +1413,41 @@
   text-align: right;
 }
 
+.history-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.history-delete-button {
+  display: grid;
+  place-items: center;
+  border: 1px solid #e8ece6;
+  border-radius: 6px;
+  color: #8c988f;
+  background: #fbfcfa;
+  font-size: 16px;
+  line-height: 1;
+  transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.history-delete-button:hover:not(:disabled) {
+  border-color: #d9b5b1;
+  color: #9d3e37;
+  background: #fff4f1;
+}
+
+.history-delete-button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.history-load-more {
+  margin-top: 12px;
+  align-self: center;
+}
+
 .history-back {
   margin-bottom: 22px;
 }

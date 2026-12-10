@@ -1,12 +1,14 @@
 import json
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Callable, TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from openai import OpenAIError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pymongo import DESCENDING
 from pymongo.collection import Collection
 
 from . import db
@@ -65,6 +67,23 @@ class SessionSummary(BaseModel):
     question_count: int
     max_questions: int
     finished: bool
+    overall_score: int | None = None
+    created_at: datetime | None = None
+
+
+class TurnEvaluation(BaseModel):
+    technical_evaluation: TechnicalEvaluation
+    hr_evaluation: HREvaluation
+    follow_up: bool = False
+    difficulty_raised: bool = False
+
+
+class SessionDetail(Session):
+    rubric_name: str
+    finished: bool
+    report: CoachReport | None = None
+    evaluations: list[TurnEvaluation] = Field(default_factory=list)
+    created_at: datetime | None = None
 
 
 class RubricOption(BaseModel):
@@ -202,6 +221,7 @@ def create_session(
         TranscriptMessage(role="interviewer", content=first_question.question)
     )
     session.asked_topics.append(first_question.topic)
+    now = datetime.now(timezone.utc).isoformat()
     document = session.model_dump(mode="json")
     document.update(
         {
@@ -210,6 +230,9 @@ def create_session(
             "rubric_name": request.rubric_name,
             "finished": False,
             "report": None,
+            "evaluations": [],
+            "created_at": now,
+            "updated_at": now,
         }
     )
     collection.insert_one(document)
@@ -244,7 +267,20 @@ def submit_answer(
         request.answer,
         rubric,
     )
-    _persist_state(collection, session)
+    turn_evaluation = TurnEvaluation(
+        technical_evaluation=result.technical_evaluation,
+        hr_evaluation=result.hr_evaluation,
+        follow_up=result.follow_up,
+        difficulty_raised=result.difficulty_raised,
+    )
+    evaluations = list(document.get("evaluations") or [])
+    evaluations.append(turn_evaluation.model_dump(mode="json"))
+    _persist_state(
+        collection,
+        session,
+        evaluations=evaluations,
+        updated_at=datetime.now(timezone.utc).isoformat(),
+    )
     return SessionAnswerResponse(
         id=session.id,
         technical_evaluation=result.technical_evaluation,
@@ -284,8 +320,46 @@ def finish_session(
         session,
         finished=True,
         report=report.model_dump(mode="json"),
+        updated_at=datetime.now(timezone.utc).isoformat(),
     )
     return SessionFinishResponse(id=session.id, report=report)
+
+
+@router.get("/{session_id}", response_model=SessionDetail)
+def get_session(
+    session_id: UUID,
+    collection: SessionsCollection,
+    current_user: CurrentUser,
+) -> SessionDetail:
+    document = _find_owned_session_document(collection, session_id, current_user.id)
+    session = _load_session(document)
+    raw_report = document.get("report")
+    raw_evaluations = document.get("evaluations") or []
+    return SessionDetail(
+        **session.model_dump(),
+        rubric_name=str(document.get("rubric_name", "backend_intern")),
+        finished=bool(document.get("finished", False)),
+        report=CoachReport.model_validate(raw_report) if raw_report is not None else None,
+        evaluations=[TurnEvaluation.model_validate(item) for item in raw_evaluations],
+        created_at=document.get("created_at"),
+    )
+
+
+@router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_session(
+    session_id: UUID,
+    collection: SessionsCollection,
+    current_user: CurrentUser,
+) -> Response:
+    result = collection.delete_one(
+        {"_id": str(session_id), "user_id": str(current_user.id)}
+    )
+    if result.deleted_count != 1:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{session_id}/report", response_model=CoachReport)
@@ -302,12 +376,35 @@ def get_session_report(
 
 @router.get("", response_model=list[SessionSummary])
 def list_sessions(
+    response: Response,
     collection: SessionsCollection,
     current_user: CurrentUser,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    finished: bool | None = Query(default=None),
 ) -> list[SessionSummary]:
+    query: dict[str, Any] = {"user_id": str(current_user.id)}
+    if finished is not None:
+        query["finished"] = finished
+
+    total_count = collection.count_documents(query)
+    response.headers["X-Total-Count"] = str(total_count)
+
     summaries = []
-    for document in collection.find({"user_id": str(current_user.id)}):
+    cursor = (
+        collection.find(query)
+        .sort("created_at", DESCENDING)
+        .skip(offset)
+        .limit(limit)
+    )
+    for document in cursor:
         session = _load_session(document)
+        raw_report = document.get("report")
+        overall_score = (
+            raw_report.get("overall_score")
+            if isinstance(raw_report, dict)
+            else None
+        )
         summaries.append(
             SessionSummary(
                 id=session.id,
@@ -316,6 +413,8 @@ def list_sessions(
                 question_count=session.question_count,
                 max_questions=session.max_questions,
                 finished=bool(document.get("finished", False)),
+                overall_score=overall_score,
+                created_at=document.get("created_at"),
             )
         )
     return summaries

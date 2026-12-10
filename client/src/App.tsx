@@ -158,7 +158,65 @@ type SessionSummary = {
   question_count: number
   max_questions: number
   finished: boolean
-  overall_score?: number
+  overall_score?: number | null
+  created_at?: string | null
+}
+
+type TurnEvaluation = {
+  technical_evaluation: AnswerEvaluation['technical_evaluation']
+  hr_evaluation: AnswerEvaluation['hr_evaluation']
+  follow_up: boolean
+  difficulty_raised: boolean
+}
+
+type SessionDetail = Session & {
+  rubric_name: string
+  finished: boolean
+  report: CoachReport | null
+  evaluations: TurnEvaluation[]
+}
+
+const HISTORY_PAGE_SIZE = 20
+
+function getSessionIdFromUrl(): string | null {
+  return new URLSearchParams(window.location.search).get('session')
+}
+
+function syncSessionUrl(sessionId: string | null) {
+  const url = new URL(window.location.href)
+  if (sessionId) {
+    url.searchParams.set('session', sessionId)
+  } else {
+    url.searchParams.delete('session')
+  }
+  window.history.replaceState(null, '', url.toString())
+}
+
+function hydrateSessionMessages(detail: SessionDetail): ChatMessage[] {
+  let candidateIndex = 0
+  return detail.transcript.map((message, index) => {
+    if (message.role !== 'candidate') {
+      return { role: 'interviewer', content: message.content }
+    }
+    const turn = detail.evaluations[candidateIndex]
+    candidateIndex += 1
+    if (!turn) {
+      return { role: 'candidate', content: message.content }
+    }
+    const nextMessage = detail.transcript[index + 1]
+    return {
+      role: 'candidate',
+      content: message.content,
+      evaluation: {
+        technical_evaluation: turn.technical_evaluation,
+        hr_evaluation: turn.hr_evaluation,
+        next_question: nextMessage?.role === 'interviewer' ? nextMessage.content : null,
+        report_ready: candidateIndex >= detail.max_questions,
+        follow_up: turn.follow_up,
+        difficulty_raised: turn.difficulty_raised,
+      },
+    }
+  })
 }
 
 type UserAccount = {
@@ -219,7 +277,10 @@ function App() {
   const [reportLoading, setReportLoading] = useState(false)
   const [view, setView] = useState<'studio' | 'history'>('studio')
   const [historySessions, setHistorySessions] = useState<SessionSummary[]>([])
+  const [historyTotal, setHistoryTotal] = useState(0)
   const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false)
+  const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null)
   const [historyLoadingMessage, setHistoryLoadingMessage] = useState('Loading your sessions…')
   const [historyError, setHistoryError] = useState('')
   const [historyWarning, setHistoryWarning] = useState('')
@@ -245,8 +306,23 @@ function App() {
     async function loadSessionUser() {
       try {
         const response = await axios.get<UserAccount>('/api/auth/me')
-        if (!cancelled) {
-          setUser(response.data)
+        if (cancelled) return
+        setUser(response.data)
+
+        const pendingSessionId = getSessionIdFromUrl()
+        if (pendingSessionId) {
+          try {
+            const sessionResponse = await axios.get<SessionDetail>(
+              `/api/sessions/${pendingSessionId}`,
+            )
+            if (!cancelled) {
+              applySessionDetail(sessionResponse.data)
+            }
+          } catch {
+            if (!cancelled) {
+              syncSessionUrl(null)
+            }
+          }
         }
       } catch {
         if (!cancelled) {
@@ -332,6 +408,28 @@ function App() {
     }
   }
 
+  function applySessionDetail(detail: SessionDetail) {
+    const isComplete = detail.finished || detail.question_count >= detail.max_questions
+    setSession(detail)
+    setMessages(hydrateSessionMessages(detail))
+    setAnsweredCount(detail.question_count)
+    setComplete(isComplete)
+    setReport(detail.report)
+    setAnswer('')
+    setError('')
+    setView('studio')
+    setSelectedHistorySession(null)
+    setHistoryReport(null)
+    syncSessionUrl(detail.id)
+    if (isComplete) {
+      questionElapsedBaseRef.current = 0
+      questionStartedAtRef.current = null
+      setQuestionElapsedSeconds(0)
+    } else {
+      startQuestionTimer()
+    }
+  }
+
   function clearSessionState() {
     setSession(null)
     setMessages([])
@@ -342,11 +440,13 @@ function App() {
     setReportLoading(false)
     setView('studio')
     setHistorySessions([])
+    setHistoryTotal(0)
     setSelectedHistorySession(null)
     setHistoryReport(null)
     setHistoryError('')
     setHistoryWarning('')
     setError('')
+    syncSessionUrl(null)
     questionElapsedBaseRef.current = 0
     questionStartedAtRef.current = null
     setQuestionElapsedSeconds(0)
@@ -417,6 +517,7 @@ function App() {
       setComplete(false)
       setReport(null)
       setAnswer('')
+      syncSessionUrl(response.data.id)
       startQuestionTimer()
     } catch (requestError: unknown) {
       if (!handleUnauthorizedError(requestError)) {
@@ -500,49 +601,67 @@ function App() {
     setHistoryWarning('')
     setHistoryLoadingMessage('Loading your sessions…')
     setHistorySessions([])
+    setHistoryTotal(0)
     setSelectedHistorySession(null)
     setHistoryReport(null)
     setHistoryLoading(true)
     try {
-      const response = await axios.get<SessionSummary[]>('/api/sessions')
+      const response = await axios.get<SessionSummary[]>('/api/sessions', {
+        params: { limit: HISTORY_PAGE_SIZE, offset: 0 },
+      })
+      const totalHeader = Number(response.headers['x-total-count'])
       setHistorySessions(response.data)
-      const finishedSessions = response.data.filter((summary) => summary.finished)
-      const reportLookups = await Promise.all(
-        finishedSessions.map(async (summary) => {
-          try {
-            const reportResponse = await axios.get<CoachReport>(
-              `/api/sessions/${summary.id}/report`,
-            )
-            return {
-              id: summary.id,
-              score: reportResponse.data.overall_score,
-              error: '',
-            }
-          } catch (requestError: unknown) {
-            return {
-              id: summary.id,
-              score: undefined,
-              error: getErrorMessage(requestError),
-            }
-          }
-        }),
-      )
-      const scoresById = new Map(
-        reportLookups.map((result) => [result.id, result.score]),
-      )
-      setHistorySessions(
-        response.data.map((summary) => {
-          const overallScore = scoresById.get(summary.id)
-          return overallScore === undefined
-            ? summary
-            : { ...summary, overall_score: overallScore }
-        }),
-      )
-      const failures = reportLookups.filter((result) => result.error)
-      if (failures.length > 0) {
-        setHistoryWarning(
-          `Could not load scores for ${failures.length} session${failures.length === 1 ? '' : 's'}. Open a session to retry its report.`,
+      setHistoryTotal(Number.isFinite(totalHeader) ? totalHeader : response.data.length)
+    } catch (requestError: unknown) {
+      if (!handleUnauthorizedError(requestError)) {
+        setHistoryError(getErrorMessage(requestError))
+      }
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
+  async function loadMoreHistory() {
+    if (historyLoadingMore || historySessions.length >= historyTotal) return
+    setHistoryLoadingMore(true)
+    setHistoryError('')
+    try {
+      const response = await axios.get<SessionSummary[]>('/api/sessions', {
+        params: { limit: HISTORY_PAGE_SIZE, offset: historySessions.length },
+      })
+      const totalHeader = Number(response.headers['x-total-count'])
+      setHistorySessions((current) => [...current, ...response.data])
+      if (Number.isFinite(totalHeader)) {
+        setHistoryTotal(totalHeader)
+      }
+    } catch (requestError: unknown) {
+      if (!handleUnauthorizedError(requestError)) {
+        setHistoryError(getErrorMessage(requestError))
+      }
+    } finally {
+      setHistoryLoadingMore(false)
+    }
+  }
+
+  async function openHistorySession(summary: SessionSummary) {
+    setHistoryLoading(true)
+    setHistoryLoadingMessage(
+      summary.finished ? 'Loading this session report…' : 'Resuming your interview…',
+    )
+    setHistoryError('')
+    setHistoryWarning('')
+    try {
+      if (summary.finished) {
+        const response = await axios.get<CoachReport>(
+          `/api/sessions/${summary.id}/report`,
         )
+        setSelectedHistorySession(summary)
+        setHistoryReport(response.data)
+      } else {
+        const response = await axios.get<SessionDetail>(
+          `/api/sessions/${summary.id}`,
+        )
+        applySessionDetail(response.data)
       }
     } catch (requestError: unknown) {
       if (!handleUnauthorizedError(requestError)) {
@@ -553,24 +672,28 @@ function App() {
     }
   }
 
-  async function openHistoryReport(summary: SessionSummary) {
-    if (!summary.finished) return
-    setHistoryLoading(true)
-    setHistoryLoadingMessage('Loading this session report…')
+  async function deleteHistorySession(sessionId: string) {
+    if (deletingSessionId) return
+    setDeletingSessionId(sessionId)
     setHistoryError('')
-    setHistoryWarning('')
     try {
-      const response = await axios.get<CoachReport>(
-        `/api/sessions/${summary.id}/report`,
-      )
-      setSelectedHistorySession(summary)
-      setHistoryReport(response.data)
+      await axios.delete(`/api/sessions/${sessionId}`)
+      setHistorySessions((current) => current.filter((item) => item.id !== sessionId))
+      setHistoryTotal((total) => Math.max(0, total - 1))
+      if (session?.id === sessionId) {
+        setSession(null)
+        setMessages([])
+        setAnsweredCount(0)
+        setComplete(false)
+        setReport(null)
+        syncSessionUrl(null)
+      }
     } catch (requestError: unknown) {
       if (!handleUnauthorizedError(requestError)) {
         setHistoryError(getErrorMessage(requestError))
       }
     } finally {
-      setHistoryLoading(false)
+      setDeletingSessionId(null)
     }
   }
 
@@ -586,6 +709,10 @@ function App() {
     setSelectedHistorySession(null)
     setHistoryReport(null)
     setError('')
+    syncSessionUrl(null)
+    questionElapsedBaseRef.current = 0
+    questionStartedAtRef.current = null
+    setQuestionElapsedSeconds(0)
   }
 
   const selectedDifficulty = difficulties.find((option) => option.value === difficulty)
@@ -605,11 +732,16 @@ function App() {
       + evaluation.hr_evaluation.confidence_score
     ), 0) / (evaluations.length * 3)
     : null
-  const progressData = historySessions
-    .filter((summary) => summary.finished && summary.overall_score !== undefined)
+  const progressData = [...historySessions]
+    .reverse()
+    .filter(
+      (summary): summary is SessionSummary & { overall_score: number } => (
+        summary.finished && typeof summary.overall_score === 'number'
+      ),
+    )
     .map((summary, index) => ({
       session: `S${index + 1}`,
-      score: summary.overall_score as number,
+      score: summary.overall_score,
       role: summary.role,
     }))
 
@@ -924,33 +1056,53 @@ function App() {
                     )}
                     <div className="history-list">
                       {historySessions.map((summary) => (
-                        <button
-                          className="history-card"
-                          type="button"
-                          key={summary.id}
-                          disabled={!summary.finished}
-                          onClick={() => openHistoryReport(summary)}
-                        >
-                          <div className="history-card-copy">
-                            <span className="history-card-role">{summary.role}</span>
-                            <span className="history-card-meta">
-                              {difficulties.find((item) => item.value === summary.difficulty)?.label ?? summary.difficulty}
-                              {' · '}
-                              {summary.question_count}/{summary.max_questions} questions
-                            </span>
-                          </div>
-                          {summary.finished ? (
-                            <div className="history-card-score">
-                              <strong>{summary.overall_score?.toFixed(1) ?? '—'}</strong>
-                              <span>score</span>
+                        <div className="history-row" key={summary.id}>
+                          <button
+                            className="history-card"
+                            type="button"
+                            onClick={() => openHistorySession(summary)}
+                          >
+                            <div className="history-card-copy">
+                              <span className="history-card-role">{summary.role}</span>
+                              <span className="history-card-meta">
+                                {difficulties.find((item) => item.value === summary.difficulty)?.label ?? summary.difficulty}
+                                {' · '}
+                                {summary.question_count}/{summary.max_questions} questions
+                              </span>
                             </div>
-                          ) : (
-                            <span className="history-card-status">In progress</span>
-                          )}
-                          <span className="history-card-arrow" aria-hidden="true">›</span>
-                        </button>
+                            {summary.finished ? (
+                              <div className="history-card-score">
+                                <strong>{summary.overall_score?.toFixed(1) ?? '—'}</strong>
+                                <span>score</span>
+                              </div>
+                            ) : (
+                              <span className="history-card-status">Resume</span>
+                            )}
+                            <span className="history-card-arrow" aria-hidden="true">›</span>
+                          </button>
+                          <button
+                            className="history-delete-button"
+                            type="button"
+                            aria-label={`Delete ${summary.role} session`}
+                            title="Delete session"
+                            disabled={deletingSessionId === summary.id}
+                            onClick={() => deleteHistorySession(summary.id)}
+                          >
+                            {deletingSessionId === summary.id ? '…' : '×'}
+                          </button>
+                        </div>
                       ))}
                     </div>
+                    {historySessions.length < historyTotal && (
+                      <button
+                        className="secondary-button history-load-more"
+                        type="button"
+                        disabled={historyLoadingMore}
+                        onClick={loadMoreHistory}
+                      >
+                        {historyLoadingMore ? 'Loading more…' : `Load more (${historyTotal - historySessions.length} remaining)`}
+                      </button>
+                    )}
                   </>
                 )}
               </div>

@@ -23,6 +23,35 @@ class FakeUpdateResult:
         self.matched_count = matched_count
 
 
+class FakeDeleteResult:
+    def __init__(self, deleted_count: int) -> None:
+        self.deleted_count = deleted_count
+
+
+class FakeCursor:
+    def __init__(self, documents: list[dict[str, object]]) -> None:
+        self._documents = documents
+
+    def sort(self, field: str, direction: int) -> "FakeCursor":
+        self._documents = sorted(
+            self._documents,
+            key=lambda doc: str(doc.get(field) or ""),
+            reverse=direction < 0,
+        )
+        return self
+
+    def skip(self, count: int) -> "FakeCursor":
+        self._documents = self._documents[count:]
+        return self
+
+    def limit(self, count: int) -> "FakeCursor":
+        self._documents = self._documents[:count]
+        return self
+
+    def __iter__(self):
+        return iter(self._documents)
+
+
 class FakeSessionsCollection:
     def __init__(self) -> None:
         self.documents: dict[str, dict[str, object]] = {}
@@ -36,14 +65,23 @@ class FakeSessionsCollection:
                 return copy.deepcopy(document)
         return None
 
-    def find(self, query: dict[str, object] | None = None) -> list[dict[str, object]]:
+    def find(self, query: dict[str, object] | None = None) -> FakeCursor:
         if not query:
-            return [copy.deepcopy(document) for document in self.documents.values()]
-        return [
-            copy.deepcopy(document)
+            matches = [copy.deepcopy(document) for document in self.documents.values()]
+        else:
+            matches = [
+                copy.deepcopy(document)
+                for document in self.documents.values()
+                if all(document.get(key) == value for key, value in query.items())
+            ]
+        return FakeCursor(matches)
+
+    def count_documents(self, query: dict[str, object]) -> int:
+        return sum(
+            1
             for document in self.documents.values()
             if all(document.get(key) == value for key, value in query.items())
-        ]
+        )
 
     def update_one(
         self,
@@ -55,6 +93,13 @@ class FakeSessionsCollection:
                 document.update(copy.deepcopy(update["$set"]))
                 return FakeUpdateResult(1)
         return FakeUpdateResult(0)
+
+    def delete_one(self, query: dict[str, object]) -> FakeDeleteResult:
+        for key_id, document in list(self.documents.items()):
+            if all(document.get(key) == value for key, value in query.items()):
+                del self.documents[key_id]
+                return FakeDeleteResult(1)
+        return FakeDeleteResult(0)
 
 
 def make_report() -> CoachReport:
@@ -480,9 +525,97 @@ class SessionRoutesTests(unittest.TestCase):
                 404,
             )
             self.assertEqual(
+                other_client.get(f"/api/sessions/{session_id}").status_code,
+                404,
+            )
+            self.assertEqual(
                 other_client.get(f"/api/sessions/{session_id}/report").status_code,
                 404,
             )
+            self.assertEqual(
+                other_client.delete(f"/api/sessions/{session_id}").status_code,
+                404,
+            )
+
+    def test_get_session_detail_pagination_and_delete(self) -> None:
+        session_ids: list[str] = []
+        with patch(
+            "server.routes.ask_question",
+            return_value=InterviewQuestion(
+                question="What is an API?",
+                topic="API and HTTP fundamentals",
+            ),
+        ):
+            for role in ("Backend Intern", "Frontend Intern", "AI Intern"):
+                created = self.client.post("/api/sessions", json={"role": role})
+                self.assertEqual(created.status_code, 201)
+                session_ids.append(created.json()["id"])
+
+        def fake_process_answer(
+            state: object,
+            question: str,
+            answer: str,
+            rubric: object,
+        ) -> OrchestrationResult:
+            state.transcript.append(TranscriptMessage(role="candidate", content=answer))
+            state.question_count += 1
+            state.transcript.append(
+                TranscriptMessage(role="interviewer", content="Follow-up question?")
+            )
+            return OrchestrationResult(
+                technical_evaluation=TechnicalEvaluation(
+                    score=4,
+                    missed_points=[],
+                    ideal_answer="An ideal answer.",
+                ),
+                hr_evaluation=HREvaluation(
+                    structure_score=4,
+                    clarity_score=4,
+                    confidence_score=4,
+                    feedback="Clear.",
+                ),
+                next_question="Follow-up question?",
+                report_ready=False,
+                follow_up=False,
+                difficulty_raised=False,
+            )
+
+        with patch("server.routes.process_answer", side_effect=fake_process_answer):
+            ans = self.client.post(
+                f"/api/sessions/{session_ids[0]}/answer",
+                json={"answer": "An API connects components."},
+            )
+        self.assertEqual(ans.status_code, 200)
+
+        detail_response = self.client.get(f"/api/sessions/{session_ids[0]}")
+        self.assertEqual(detail_response.status_code, 200, detail_response.text)
+        detail = detail_response.json()
+        self.assertEqual(detail["question_count"], 1)
+        self.assertFalse(detail["finished"])
+        self.assertEqual(len(detail["transcript"]), 3)
+        self.assertEqual(len(detail["evaluations"]), 1)
+        self.assertEqual(detail["evaluations"][0]["technical_evaluation"]["score"], 4)
+
+        page_one = self.client.get("/api/sessions?limit=2&offset=0")
+        self.assertEqual(page_one.status_code, 200)
+        self.assertEqual(page_one.headers["x-total-count"], "3")
+        self.assertEqual(len(page_one.json()), 2)
+
+        page_two = self.client.get("/api/sessions?limit=2&offset=2")
+        self.assertEqual(page_two.status_code, 200)
+        self.assertEqual(len(page_two.json()), 1)
+
+        finished_only = self.client.get("/api/sessions?finished=true")
+        self.assertEqual(finished_only.status_code, 200)
+        self.assertEqual(finished_only.json(), [])
+
+        deleted = self.client.delete(f"/api/sessions/{session_ids[1]}")
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(self.client.get(f"/api/sessions/{session_ids[1]}").status_code, 404)
+        self.assertEqual(
+            self.client.get("/api/sessions").headers["x-total-count"],
+            "2",
+        )
 
 
 if __name__ == "__main__":
