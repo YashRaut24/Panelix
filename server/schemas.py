@@ -1,9 +1,78 @@
-from typing import Literal, Self
+from datetime import datetime, timezone
+from typing import Annotated, Literal, Self
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 Difficulty = Literal["easy", "medium", "hard"]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _strip_text(value: object) -> object:
+    return value.strip() if isinstance(value, str) else value
+
+
+def _clean_points(value: object) -> object:
+    if not isinstance(value, list):
+        return value
+    cleaned: list[object] = []
+    for item in value:
+        if isinstance(item, str):
+            stripped = item.strip()
+            if stripped:
+                cleaned.append(stripped)
+        else:
+            cleaned.append(item)
+    return cleaned
+
+
+TechnicalEvaluationText = Annotated[
+    str,
+    BeforeValidator(_strip_text),
+    Field(min_length=1),
+]
+MissedPointsList = Annotated[
+    list[TechnicalEvaluationText],
+    BeforeValidator(_clean_points),
+]
+
+
+class TechnicalEvaluation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    score: int
+    missed_points: MissedPointsList
+    ideal_answer: TechnicalEvaluationText
+
+
+HRFeedback = Annotated[str, Field(min_length=1)]
+
+
+class HREvaluation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    structure_score: int = Field(ge=1, le=5)
+    clarity_score: int = Field(ge=1, le=5)
+    confidence_score: int = Field(ge=1, le=5)
+    feedback: HRFeedback
+
+    @field_validator("feedback")
+    @classmethod
+    def feedback_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("feedback must not be blank")
+        return value
+
+
+class TurnEvaluation(BaseModel):
+    technical_evaluation: TechnicalEvaluation
+    hr_evaluation: HREvaluation
+    follow_up: bool = False
+    difficulty_raised: bool = False
 
 
 class TranscriptMessage(BaseModel):
@@ -25,6 +94,10 @@ class SharedState(BaseModel):
 class Session(SharedState):
     id: UUID = Field(default_factory=uuid4)
     user_id: UUID
+    evaluations: list[TurnEvaluation] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=_utc_now)
+    updated_at: datetime = Field(default_factory=_utc_now)
+    completed_at: datetime | None = None
 
 
 class RubricCriterion(BaseModel):

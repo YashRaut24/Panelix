@@ -1,11 +1,7 @@
 import json
-from typing import Annotated
-
-from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..llm import generate_response
-
-HRFeedback = Annotated[str, Field(min_length=1)]
+from ..schemas import HREvaluation, HRFeedback
 
 HR_AGENT_PROMPT = """\
 You are an interview communication evaluator. Assess only how the candidate's
@@ -41,23 +37,6 @@ Return a JSON object with exactly these keys:
 - "confidence_score": integer from 1 to 5
 - "feedback": non-empty, concise, actionable communication feedback
 """
-
-
-class HREvaluation(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    structure_score: int = Field(ge=1, le=5)
-    clarity_score: int = Field(ge=1, le=5)
-    confidence_score: int = Field(ge=1, le=5)
-    feedback: HRFeedback
-
-    @field_validator("feedback")
-    @classmethod
-    def feedback_must_not_be_blank(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("feedback must not be blank")
-        return value
 
 
 def evaluate_communication(question: str, answer: str) -> HREvaluation:

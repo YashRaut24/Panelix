@@ -1449,7 +1449,8 @@
 }
 
 .history-back {
-  margin-bottom: 22px;
+  align-self: flex-start;
+  margin-bottom: 4px;
 }
 
 .history-detail-heading {

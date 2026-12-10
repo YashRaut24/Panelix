@@ -19,7 +19,14 @@ from .agents.technical_evaluator import TechnicalEvaluation
 from .auth import CurrentUser
 from .llm import LLMConfigurationError, LLMServiceError
 from .orchestrator import OrchestrationResult, process_answer
-from .schemas import Difficulty, Rubric, RubricCriterion, Session, TranscriptMessage
+from .schemas import (
+    Difficulty,
+    Rubric,
+    RubricCriterion,
+    Session,
+    TranscriptMessage,
+    TurnEvaluation,
+)
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -69,21 +76,14 @@ class SessionSummary(BaseModel):
     finished: bool
     overall_score: int | None = None
     created_at: datetime | None = None
-
-
-class TurnEvaluation(BaseModel):
-    technical_evaluation: TechnicalEvaluation
-    hr_evaluation: HREvaluation
-    follow_up: bool = False
-    difficulty_raised: bool = False
+    updated_at: datetime | None = None
+    completed_at: datetime | None = None
 
 
 class SessionDetail(Session):
     rubric_name: str
     finished: bool
     report: CoachReport | None = None
-    evaluations: list[TurnEvaluation] = Field(default_factory=list)
-    created_at: datetime | None = None
 
 
 class RubricOption(BaseModel):
@@ -221,7 +221,6 @@ def create_session(
         TranscriptMessage(role="interviewer", content=first_question.question)
     )
     session.asked_topics.append(first_question.topic)
-    now = datetime.now(timezone.utc).isoformat()
     document = session.model_dump(mode="json")
     document.update(
         {
@@ -230,9 +229,6 @@ def create_session(
             "rubric_name": request.rubric_name,
             "finished": False,
             "report": None,
-            "evaluations": [],
-            "created_at": now,
-            "updated_at": now,
         }
     )
     collection.insert_one(document)
@@ -273,14 +269,9 @@ def submit_answer(
         follow_up=result.follow_up,
         difficulty_raised=result.difficulty_raised,
     )
-    evaluations = list(document.get("evaluations") or [])
-    evaluations.append(turn_evaluation.model_dump(mode="json"))
-    _persist_state(
-        collection,
-        session,
-        evaluations=evaluations,
-        updated_at=datetime.now(timezone.utc).isoformat(),
-    )
+    session.evaluations.append(turn_evaluation)
+    session.updated_at = datetime.now(timezone.utc)
+    _persist_state(collection, session)
     return SessionAnswerResponse(
         id=session.id,
         technical_evaluation=result.technical_evaluation,
@@ -315,12 +306,14 @@ def finish_session(
             detail="Session must contain at least one answered question",
         )
     report = _run_llm_step(generate_coach_report, session)
+    now = datetime.now(timezone.utc)
+    session.completed_at = now
+    session.updated_at = now
     _persist_state(
         collection,
         session,
         finished=True,
         report=report.model_dump(mode="json"),
-        updated_at=datetime.now(timezone.utc).isoformat(),
     )
     return SessionFinishResponse(id=session.id, report=report)
 
@@ -334,14 +327,11 @@ def get_session(
     document = _find_owned_session_document(collection, session_id, current_user.id)
     session = _load_session(document)
     raw_report = document.get("report")
-    raw_evaluations = document.get("evaluations") or []
     return SessionDetail(
         **session.model_dump(),
         rubric_name=str(document.get("rubric_name", "backend_intern")),
         finished=bool(document.get("finished", False)),
         report=CoachReport.model_validate(raw_report) if raw_report is not None else None,
-        evaluations=[TurnEvaluation.model_validate(item) for item in raw_evaluations],
-        created_at=document.get("created_at"),
     )
 
 
@@ -414,7 +404,9 @@ def list_sessions(
                 max_questions=session.max_questions,
                 finished=bool(document.get("finished", False)),
                 overall_score=overall_score,
-                created_at=document.get("created_at"),
+                created_at=session.created_at,
+                updated_at=session.updated_at,
+                completed_at=session.completed_at,
             )
         )
     return summaries

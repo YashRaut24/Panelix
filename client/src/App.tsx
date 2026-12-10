@@ -160,6 +160,8 @@ type SessionSummary = {
   finished: boolean
   overall_score?: number | null
   created_at?: string | null
+  updated_at?: string | null
+  completed_at?: string | null
 }
 
 type TurnEvaluation = {
@@ -174,6 +176,39 @@ type SessionDetail = Session & {
   finished: boolean
   report: CoachReport | null
   evaluations: TurnEvaluation[]
+  created_at?: string | null
+  updated_at?: string | null
+  completed_at?: string | null
+}
+
+function formatSessionDate(iso?: string | null): string | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return null
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+function computeSubScores(
+  turns: Array<{
+    technical_evaluation: AnswerEvaluation['technical_evaluation']
+    hr_evaluation: AnswerEvaluation['hr_evaluation']
+  }>,
+): { technicalAverage: number | null; communicationAverage: number | null } {
+  if (turns.length === 0) {
+    return { technicalAverage: null, communicationAverage: null }
+  }
+  const technicalAverage =
+    turns.reduce((total, item) => total + item.technical_evaluation.score, 0) / turns.length
+  const communicationAverage =
+    turns.reduce(
+      (total, item) =>
+        total
+        + item.hr_evaluation.structure_score
+        + item.hr_evaluation.clarity_score
+        + item.hr_evaluation.confidence_score,
+      0,
+    ) / (turns.length * 3)
+  return { technicalAverage, communicationAverage }
 }
 
 const HISTORY_PAGE_SIZE = 20
@@ -284,8 +319,7 @@ function App() {
   const [historyLoadingMessage, setHistoryLoadingMessage] = useState('Loading your sessions…')
   const [historyError, setHistoryError] = useState('')
   const [historyWarning, setHistoryWarning] = useState('')
-  const [selectedHistorySession, setSelectedHistorySession] = useState<SessionSummary | null>(null)
-  const [historyReport, setHistoryReport] = useState<CoachReport | null>(null)
+  const [selectedHistoryDetail, setSelectedHistoryDetail] = useState<SessionDetail | null>(null)
   const [questionElapsedSeconds, setQuestionElapsedSeconds] = useState(0)
   const questionStartedAtRef = useRef<number | null>(null)
   const questionElapsedBaseRef = useRef(0)
@@ -418,8 +452,7 @@ function App() {
     setAnswer('')
     setError('')
     setView('studio')
-    setSelectedHistorySession(null)
-    setHistoryReport(null)
+    setSelectedHistoryDetail(null)
     syncSessionUrl(detail.id)
     if (isComplete) {
       questionElapsedBaseRef.current = 0
@@ -441,8 +474,7 @@ function App() {
     setView('studio')
     setHistorySessions([])
     setHistoryTotal(0)
-    setSelectedHistorySession(null)
-    setHistoryReport(null)
+    setSelectedHistoryDetail(null)
     setHistoryError('')
     setHistoryWarning('')
     setError('')
@@ -602,8 +634,7 @@ function App() {
     setHistoryLoadingMessage('Loading your sessions…')
     setHistorySessions([])
     setHistoryTotal(0)
-    setSelectedHistorySession(null)
-    setHistoryReport(null)
+    setSelectedHistoryDetail(null)
     setHistoryLoading(true)
     try {
       const response = await axios.get<SessionSummary[]>('/api/sessions', {
@@ -651,16 +682,12 @@ function App() {
     setHistoryError('')
     setHistoryWarning('')
     try {
-      if (summary.finished) {
-        const response = await axios.get<CoachReport>(
-          `/api/sessions/${summary.id}/report`,
-        )
-        setSelectedHistorySession(summary)
-        setHistoryReport(response.data)
+      const response = await axios.get<SessionDetail>(
+        `/api/sessions/${summary.id}`,
+      )
+      if (response.data.finished && response.data.report) {
+        setSelectedHistoryDetail(response.data)
       } else {
-        const response = await axios.get<SessionDetail>(
-          `/api/sessions/${summary.id}`,
-        )
         applySessionDetail(response.data)
       }
     } catch (requestError: unknown) {
@@ -706,8 +733,7 @@ function App() {
     setReport(null)
     setReportLoading(false)
     setView('studio')
-    setSelectedHistorySession(null)
-    setHistoryReport(null)
+    setSelectedHistoryDetail(null)
     setError('')
     syncSessionUrl(null)
     questionElapsedBaseRef.current = 0
@@ -721,29 +747,120 @@ function App() {
     Math.floor(questionElapsedSeconds / 60),
     questionElapsedSeconds % 60,
   ].map((part) => String(part).padStart(2, '0')).join(':')
-  const technicalAverage = evaluations.length
-    ? evaluations.reduce((total, evaluation) => total + evaluation.technical_evaluation.score, 0) / evaluations.length
-    : null
-  const communicationAverage = evaluations.length
-    ? evaluations.reduce((total, evaluation) => (
-      total
-      + evaluation.hr_evaluation.structure_score
-      + evaluation.hr_evaluation.clarity_score
-      + evaluation.hr_evaluation.confidence_score
-    ), 0) / (evaluations.length * 3)
-    : null
+  const { technicalAverage, communicationAverage } = computeSubScores(evaluations)
+  const historySubScores = computeSubScores(selectedHistoryDetail?.evaluations ?? [])
   const progressData = [...historySessions]
-    .reverse()
     .filter(
       (summary): summary is SessionSummary & { overall_score: number } => (
         summary.finished && typeof summary.overall_score === 'number'
       ),
     )
+    .sort((left, right) => {
+      const leftTime = Date.parse(left.completed_at ?? left.created_at ?? '')
+      const rightTime = Date.parse(right.completed_at ?? right.created_at ?? '')
+      if (Number.isFinite(leftTime) && Number.isFinite(rightTime)) {
+        return leftTime - rightTime
+      }
+      return 0
+    })
     .map((summary, index) => ({
       session: `S${index + 1}`,
       score: summary.overall_score,
       role: summary.role,
     }))
+
+  function renderReportContent(
+    reportData: CoachReport,
+    subScores: { technicalAverage: number | null; communicationAverage: number | null },
+    idPrefix: string,
+  ) {
+    return (
+      <>
+        <section className="report-score-section" aria-labelledby={`${idPrefix}-score-heading`}>
+          <div className="report-section-heading">
+            <div>
+              <p className="card-kicker">THE BIG PICTURE</p>
+              <h3 id={`${idPrefix}-score-heading`}>Your scores</h3>
+            </div>
+            <span className="score-scale">Out of 5</span>
+          </div>
+          <div className="score-grid">
+            {[
+              { label: 'Overall', score: reportData.overall_score, description: 'Coach score' },
+              { label: 'Technical', score: subScores.technicalAverage, description: 'Average answer score' },
+              { label: 'Communication', score: subScores.communicationAverage, description: 'Structure, clarity, confidence' },
+            ].map((item) => (
+              <div className="score-card" key={item.label}>
+                <span className="score-label">{item.label}</span>
+                <strong>{item.score === null ? '—' : item.score.toFixed(1)}</strong>
+                <span className="score-description">{item.description}</span>
+                <span
+                  className="score-meter"
+                  role="meter"
+                  aria-label={`${item.label} score`}
+                  aria-valuemin={0}
+                  aria-valuemax={5}
+                  aria-valuenow={item.score ?? 0}
+                >
+                  <span style={{ width: `${((item.score ?? 0) / 5) * 100}%` }} />
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="report-section" aria-labelledby={`${idPrefix}-strengths-heading`}>
+          <h3 id={`${idPrefix}-strengths-heading`}>What went well</h3>
+          <ul className="report-list strengths-list">
+            {reportData.strengths.map((strength) => <li key={strength}>{strength}</li>)}
+          </ul>
+        </section>
+
+        <section className="report-section" aria-labelledby={`${idPrefix}-weaknesses-heading`}>
+          <h3 id={`${idPrefix}-weaknesses-heading`}>Room to grow</h3>
+          <ul className="report-list weaknesses-list">
+            {reportData.weaknesses.map((weakness) => <li key={weakness}>{weakness}</li>)}
+          </ul>
+        </section>
+
+        <section className="report-section" aria-labelledby={`${idPrefix}-ideal-answers-heading`}>
+          <div className="report-section-heading">
+            <div>
+              <p className="card-kicker">LEARN BY EXAMPLE</p>
+              <h3 id={`${idPrefix}-ideal-answers-heading`}>Ideal answers</h3>
+            </div>
+          </div>
+          <div className="ideal-answer-list">
+            {reportData.ideal_answers.map((item, index) => (
+              <details className="ideal-answer" key={`${item.question}-${index}`}>
+                <summary>
+                  <span className="answer-number">{String(index + 1).padStart(2, '0')}</span>
+                  {item.question}
+                </summary>
+                <p>{item.answer}</p>
+              </details>
+            ))}
+          </div>
+        </section>
+
+        <section className="report-section practice-section" aria-labelledby={`${idPrefix}-practice-heading`}>
+          <p className="card-kicker">SMALL STEPS, REAL MOMENTUM</p>
+          <h3 id={`${idPrefix}-practice-heading`}>Your 7-day practice plan</h3>
+          <ol className="practice-plan">
+            {reportData.seven_day_plan.map((item) => (
+              <li className="practice-day" key={item.day}>
+                <span className="practice-day-number">DAY {item.day}</span>
+                <div>
+                  <h4>{item.focus}</h4>
+                  <p>{item.action}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      </>
+    )
+  }
 
   return (
     <main className="page-shell">
@@ -912,42 +1029,28 @@ function App() {
               </form>
             </>
           ) : view === 'history' ? (
-            selectedHistorySession && historyReport ? (
-              <div className="history-panel">
+            selectedHistoryDetail && selectedHistoryDetail.report ? (
+              <div className="report-panel">
                 <button
                   className="text-button history-back"
                   type="button"
-                  onClick={() => {
-                    setSelectedHistorySession(null)
-                    setHistoryReport(null)
-                  }}
+                  onClick={() => setSelectedHistoryDetail(null)}
                 >
                   ← Back to history
                 </button>
-                <div className="history-detail-heading">
+                <div className="report-heading">
                   <p className="card-kicker">PAST SESSION REPORT</p>
-                  <h2>{selectedHistorySession.role}</h2>
+                  <h2>{selectedHistoryDetail.role}</h2>
                   <p className="card-subtitle">
-                    {selectedHistorySession.difficulty} · {selectedHistorySession.question_count} questions
+                    {difficulties.find((item) => item.value === selectedHistoryDetail.difficulty)?.label ?? selectedHistoryDetail.difficulty}
+                    {' · '}
+                    {selectedHistoryDetail.question_count} {selectedHistoryDetail.question_count === 1 ? 'question' : 'questions'}
+                    {formatSessionDate(selectedHistoryDetail.completed_at ?? selectedHistoryDetail.created_at)
+                      ? ` · ${formatSessionDate(selectedHistoryDetail.completed_at ?? selectedHistoryDetail.created_at)}`
+                      : ''}
                   </p>
                 </div>
-                <div className="history-detail-score">
-                  <span>Overall score</span>
-                  <strong>{historyReport.overall_score.toFixed(1)}</strong>
-                  <span>Out of 5</span>
-                </div>
-                <section className="report-section">
-                  <h3>What went well</h3>
-                  <ul className="report-list strengths-list">
-                    {historyReport.strengths.map((strength) => <li key={strength}>{strength}</li>)}
-                  </ul>
-                </section>
-                <section className="report-section">
-                  <h3>Room to grow</h3>
-                  <ul className="report-list weaknesses-list">
-                    {historyReport.weaknesses.map((weakness) => <li key={weakness}>{weakness}</li>)}
-                  </ul>
-                </section>
+                {renderReportContent(selectedHistoryDetail.report, historySubScores, 'history')}
                 <button className="submit-button history-studio-button" type="button" onClick={resetInterview}>
                   <span>Start a new interview</span>
                   <span className="button-arrow" aria-hidden="true">↗</span>
@@ -1068,6 +1171,9 @@ function App() {
                                 {difficulties.find((item) => item.value === summary.difficulty)?.label ?? summary.difficulty}
                                 {' · '}
                                 {summary.question_count}/{summary.max_questions} questions
+                                {formatSessionDate(summary.completed_at ?? summary.created_at)
+                                  ? ` · ${formatSessionDate(summary.completed_at ?? summary.created_at)}`
+                                  : ''}
                               </span>
                             </div>
                             {summary.finished ? (
@@ -1115,88 +1221,7 @@ function App() {
                 <p className="card-subtitle">{session.role} · {answeredCount} {answeredCount === 1 ? 'question' : 'questions'}</p>
               </div>
 
-              <section className="report-score-section" aria-labelledby="score-heading">
-                <div className="report-section-heading">
-                  <div>
-                    <p className="card-kicker">THE BIG PICTURE</p>
-                    <h3 id="score-heading">Your scores</h3>
-                  </div>
-                  <span className="score-scale">Out of 5</span>
-                </div>
-                <div className="score-grid">
-                  {[
-                    { label: 'Overall', score: report.overall_score, description: 'Coach score' },
-                    { label: 'Technical', score: technicalAverage, description: 'Average answer score' },
-                    { label: 'Communication', score: communicationAverage, description: 'Structure, clarity, confidence' },
-                  ].map((item) => (
-                    <div className="score-card" key={item.label}>
-                      <span className="score-label">{item.label}</span>
-                      <strong>{item.score === null ? '—' : item.score.toFixed(1)}</strong>
-                      <span className="score-description">{item.description}</span>
-                      <span
-                        className="score-meter"
-                        role="meter"
-                        aria-label={`${item.label} score`}
-                        aria-valuemin={0}
-                        aria-valuemax={5}
-                        aria-valuenow={item.score ?? 0}
-                      >
-                        <span style={{ width: `${((item.score ?? 0) / 5) * 100}%` }} />
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section className="report-section" aria-labelledby="strengths-heading">
-                <h3 id="strengths-heading">What went well</h3>
-                <ul className="report-list strengths-list">
-                  {report.strengths.map((strength) => <li key={strength}>{strength}</li>)}
-                </ul>
-              </section>
-
-              <section className="report-section" aria-labelledby="weaknesses-heading">
-                <h3 id="weaknesses-heading">Room to grow</h3>
-                <ul className="report-list weaknesses-list">
-                  {report.weaknesses.map((weakness) => <li key={weakness}>{weakness}</li>)}
-                </ul>
-              </section>
-
-              <section className="report-section" aria-labelledby="ideal-answers-heading">
-                <div className="report-section-heading">
-                  <div>
-                    <p className="card-kicker">LEARN BY EXAMPLE</p>
-                    <h3 id="ideal-answers-heading">Ideal answers</h3>
-                  </div>
-                </div>
-                <div className="ideal-answer-list">
-                  {report.ideal_answers.map((item, index) => (
-                    <details className="ideal-answer" key={`${item.question}-${index}`}>
-                      <summary>
-                        <span className="answer-number">{String(index + 1).padStart(2, '0')}</span>
-                        {item.question}
-                      </summary>
-                      <p>{item.answer}</p>
-                    </details>
-                  ))}
-                </div>
-              </section>
-
-              <section className="report-section practice-section" aria-labelledby="practice-heading">
-                <p className="card-kicker">SMALL STEPS, REAL MOMENTUM</p>
-                <h3 id="practice-heading">Your 7-day practice plan</h3>
-                <ol className="practice-plan">
-                  {report.seven_day_plan.map((item) => (
-                    <li className="practice-day" key={item.day}>
-                      <span className="practice-day-number">DAY {item.day}</span>
-                      <div>
-                        <h4>{item.focus}</h4>
-                        <p>{item.action}</p>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              </section>
+              {renderReportContent(report, { technicalAverage, communicationAverage }, 'studio')}
 
               <button className="text-button restart-button" type="button" onClick={resetInterview}>
                 Set up another interview <span aria-hidden="true">↗</span>

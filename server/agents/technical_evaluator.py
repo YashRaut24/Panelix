@@ -1,39 +1,12 @@
 import json
-from typing import Annotated
-
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from ..llm import generate_response
-from ..schemas import Rubric
-
-
-def _strip_text(value: object) -> object:
-    return value.strip() if isinstance(value, str) else value
-
-
-def _clean_points(value: object) -> object:
-    if not isinstance(value, list):
-        return value
-    cleaned: list[object] = []
-    for item in value:
-        if isinstance(item, str):
-            stripped = item.strip()
-            if stripped:
-                cleaned.append(stripped)
-        else:
-            cleaned.append(item)
-    return cleaned
-
-
-TechnicalEvaluationText = Annotated[
-    str,
-    BeforeValidator(_strip_text),
-    Field(min_length=1),
-]
-MissedPointsList = Annotated[
-    list[TechnicalEvaluationText],
-    BeforeValidator(_clean_points),
-]
+from ..schemas import (
+    MissedPointsList,
+    Rubric,
+    TechnicalEvaluation,
+    TechnicalEvaluationText,
+)
 
 TECHNICAL_EVALUATOR_PROMPT = """\
 You are a fair technical interviewer evaluating a candidate's answer.
@@ -69,14 +42,6 @@ Return a JSON object with exactly these keys:
 - "missed_points": an array of strings
 - "ideal_answer": a non-empty string
 """
-
-
-class TechnicalEvaluation(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    score: int
-    missed_points: MissedPointsList
-    ideal_answer: TechnicalEvaluationText
 
 
 def _validate_technical_evaluation(

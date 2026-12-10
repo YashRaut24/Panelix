@@ -592,22 +592,41 @@ class SessionRoutesTests(unittest.TestCase):
         detail = detail_response.json()
         self.assertEqual(detail["question_count"], 1)
         self.assertFalse(detail["finished"])
+        self.assertIsNotNone(detail["created_at"])
+        self.assertIsNotNone(detail["updated_at"])
+        self.assertIsNone(detail["completed_at"])
         self.assertEqual(len(detail["transcript"]), 3)
         self.assertEqual(len(detail["evaluations"]), 1)
         self.assertEqual(detail["evaluations"][0]["technical_evaluation"]["score"], 4)
+
+        with patch("server.routes.generate_coach_report", return_value=make_report()):
+            finish_resp = self.client.post(f"/api/sessions/{session_ids[0]}/finish")
+        self.assertEqual(finish_resp.status_code, 200)
+
+        finished_detail = self.client.get(f"/api/sessions/{session_ids[0]}").json()
+        self.assertTrue(finished_detail["finished"])
+        self.assertIsNotNone(finished_detail["completed_at"])
+        self.assertEqual(len(finished_detail["evaluations"]), 1)
 
         page_one = self.client.get("/api/sessions?limit=2&offset=0")
         self.assertEqual(page_one.status_code, 200)
         self.assertEqual(page_one.headers["x-total-count"], "3")
         self.assertEqual(len(page_one.json()), 2)
+        self.assertEqual(
+            [item["id"] for item in page_one.json()],
+            [session_ids[2], session_ids[1]],
+        )
 
         page_two = self.client.get("/api/sessions?limit=2&offset=2")
         self.assertEqual(page_two.status_code, 200)
         self.assertEqual(len(page_two.json()), 1)
+        self.assertEqual(page_two.json()[0]["id"], session_ids[0])
+        self.assertEqual(page_two.json()[0]["overall_score"], 4)
+        self.assertIsNotNone(page_two.json()[0]["completed_at"])
 
         finished_only = self.client.get("/api/sessions?finished=true")
         self.assertEqual(finished_only.status_code, 200)
-        self.assertEqual(finished_only.json(), [])
+        self.assertEqual([item["id"] for item in finished_only.json()], [session_ids[0]])
 
         deleted = self.client.delete(f"/api/sessions/{session_ids[1]}")
         self.assertEqual(deleted.status_code, 204)
