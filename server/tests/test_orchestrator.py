@@ -354,6 +354,73 @@ class ProcessAnswerTests(unittest.TestCase):
             [criterion.name for criterion in rubric.criteria],
         )
 
+    def test_scales_follow_up_and_difficulty_thresholds_to_custom_rubric(self) -> None:
+        custom_rubric = Rubric(
+            name="Ten-Point Rubric",
+            min_score=1,
+            max_score=10,
+            criteria=make_rubric().criteria,
+        )
+        weak_state = make_state()
+        weak_state.difficulty = "easy"
+        strong_hr = HREvaluation(
+            structure_score=4,
+            clarity_score=4,
+            confidence_score=4,
+            feedback="Clear.",
+        )
+        with (
+            patch.object(
+                orchestrator,
+                "evaluate_answer",
+                return_value=TechnicalEvaluation(
+                    score=3,
+                    missed_points=["Gap"],
+                    ideal_answer="Ideal",
+                ),
+            ),
+            patch.object(orchestrator, "evaluate_communication", return_value=strong_hr),
+            patch.object(
+                orchestrator,
+                "ask_question",
+                return_value=InterviewQuestion(question="Follow up?", topic="API fundamentals"),
+            ),
+        ):
+            weak_result = orchestrator.process_answer(
+                weak_state, "What does HTTP 404 mean?", "Partial.", custom_rubric
+            )
+        self.assertTrue(weak_result.follow_up)
+        self.assertFalse(weak_result.difficulty_raised)
+
+        strong_state = make_state()
+        strong_state.difficulty = "easy"
+        with (
+            patch.object(
+                orchestrator,
+                "evaluate_answer",
+                return_value=TechnicalEvaluation(
+                    score=8,
+                    missed_points=[],
+                    ideal_answer="Ideal",
+                ),
+            ),
+            patch.object(orchestrator, "evaluate_communication", return_value=strong_hr),
+            patch.object(
+                orchestrator,
+                "ask_question",
+                return_value=InterviewQuestion(
+                    question="Next?",
+                    topic="Testing and code quality",
+                ),
+            ),
+        ):
+            strong_result = orchestrator.process_answer(
+                strong_state, "What does HTTP 404 mean?", "Thorough.", custom_rubric
+            )
+        self.assertFalse(strong_result.follow_up)
+        self.assertTrue(strong_result.difficulty_raised)
+        self.assertEqual(strong_state.difficulty, "medium")
+
 
 if __name__ == "__main__":
     unittest.main()

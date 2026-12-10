@@ -22,6 +22,8 @@ type RubricCriterion = {
 type RubricOption = {
   id: string
   name: string
+  min_score: number
+  max_score: number
   criteria: RubricCriterion[]
 }
 
@@ -29,6 +31,8 @@ const FALLBACK_RUBRICS: RubricOption[] = [
   {
     id: 'backend_intern',
     name: 'Backend Intern',
+    min_score: 1,
+    max_score: 5,
     criteria: [
       { name: 'Programming fundamentals', description: '', weight: 0.2 },
       { name: 'API and HTTP fundamentals', description: '', weight: 0.15 },
@@ -42,6 +46,8 @@ const FALLBACK_RUBRICS: RubricOption[] = [
   {
     id: 'frontend_intern',
     name: 'Frontend Intern',
+    min_score: 1,
+    max_score: 5,
     criteria: [
       { name: 'HTML and accessibility', description: '', weight: 0.2 },
       { name: 'CSS and responsive design', description: '', weight: 0.18 },
@@ -55,6 +61,8 @@ const FALLBACK_RUBRICS: RubricOption[] = [
   {
     id: 'ai_intern',
     name: 'AI Intern',
+    min_score: 1,
+    max_score: 5,
     criteria: [
       { name: 'Python and programming fundamentals', description: '', weight: 0.16 },
       { name: 'Data and preprocessing', description: '', weight: 0.16 },
@@ -116,6 +124,8 @@ type Session = {
   difficulty: Difficulty
   max_questions: number
   question_count: number
+  min_score?: number
+  max_score?: number
   transcript: ChatMessage[]
 }
 
@@ -158,6 +168,8 @@ type SessionSummary = {
   question_count: number
   max_questions: number
   finished: boolean
+  min_score?: number
+  max_score?: number
   overall_score?: number | null
   created_at?: string | null
   updated_at?: string | null
@@ -749,7 +761,9 @@ function App() {
   ].map((part) => String(part).padStart(2, '0')).join(':')
   const { technicalAverage, communicationAverage } = computeSubScores(evaluations)
   const historySubScores = computeSubScores(selectedHistoryDetail?.evaluations ?? [])
-  const progressData = [...historySessions]
+  const sessionMinScore = session?.min_score ?? activeRubric?.min_score ?? 1
+  const sessionMaxScore = session?.max_score ?? activeRubric?.max_score ?? 5
+  const scoredHistorySessions = [...historySessions]
     .filter(
       (summary): summary is SessionSummary & { overall_score: number } => (
         summary.finished && typeof summary.overall_score === 'number'
@@ -763,17 +777,60 @@ function App() {
       }
       return 0
     })
-    .map((summary, index) => ({
+  const distinctChartMaxScores = new Set(
+    scoredHistorySessions.map((summary) => summary.max_score ?? 5),
+  )
+  const hasMixedScales = distinctChartMaxScores.size > 1
+  const chartMaxScore = hasMixedScales
+    ? 100
+    : (scoredHistorySessions[0]?.max_score ?? 5)
+  const chartScaleLabel = hasMixedScales ? 'Score (%)' : `Score / ${chartMaxScore}`
+  const chartTicks = chartMaxScore <= 10
+    ? Array.from({ length: chartMaxScore + 1 }, (_, index) => index)
+    : undefined
+  const progressData = scoredHistorySessions.map((summary, index) => {
+    const itemMax = summary.max_score ?? 5
+    return {
       session: `S${index + 1}`,
-      score: summary.overall_score,
+      score: hasMixedScales
+        ? Math.round((summary.overall_score / itemMax) * 100)
+        : summary.overall_score,
       role: summary.role,
-    }))
+    }
+  })
 
   function renderReportContent(
     reportData: CoachReport,
     subScores: { technicalAverage: number | null; communicationAverage: number | null },
     idPrefix: string,
+    scale: { minScore: number; maxScore: number },
   ) {
+    const scoreCards = [
+      {
+        label: 'Overall',
+        score: reportData.overall_score,
+        maxScore: scale.maxScore,
+        isInteger: true,
+        description: 'Coach score',
+      },
+      {
+        label: 'Technical',
+        score: subScores.technicalAverage,
+        maxScore: scale.maxScore,
+        isInteger: false,
+        description: 'Average answer score',
+      },
+      {
+        label: 'Communication',
+        score: subScores.communicationAverage,
+        maxScore: 5,
+        isInteger: false,
+        description: scale.maxScore === 5
+          ? 'Structure, clarity, confidence'
+          : 'Structure, clarity, confidence (/5)',
+      },
+    ]
+
     return (
       <>
         <section className="report-score-section" aria-labelledby={`${idPrefix}-score-heading`}>
@@ -782,27 +839,33 @@ function App() {
               <p className="card-kicker">THE BIG PICTURE</p>
               <h3 id={`${idPrefix}-score-heading`}>Your scores</h3>
             </div>
-            <span className="score-scale">Out of 5</span>
+            <span className="score-scale">
+              {scale.minScore === 1 ? `Out of ${scale.maxScore}` : `Scale ${scale.minScore}–${scale.maxScore}`}
+            </span>
           </div>
           <div className="score-grid">
-            {[
-              { label: 'Overall', score: reportData.overall_score, description: 'Coach score' },
-              { label: 'Technical', score: subScores.technicalAverage, description: 'Average answer score' },
-              { label: 'Communication', score: subScores.communicationAverage, description: 'Structure, clarity, confidence' },
-            ].map((item) => (
+            {scoreCards.map((item) => (
               <div className="score-card" key={item.label}>
                 <span className="score-label">{item.label}</span>
-                <strong>{item.score === null ? '—' : item.score.toFixed(1)}</strong>
+                <strong>
+                  {item.score === null
+                    ? '—'
+                    : (item.isInteger ? String(item.score) : item.score.toFixed(1))}
+                </strong>
                 <span className="score-description">{item.description}</span>
                 <span
                   className="score-meter"
                   role="meter"
                   aria-label={`${item.label} score`}
                   aria-valuemin={0}
-                  aria-valuemax={5}
+                  aria-valuemax={item.maxScore}
                   aria-valuenow={item.score ?? 0}
                 >
-                  <span style={{ width: `${((item.score ?? 0) / 5) * 100}%` }} />
+                  <span
+                    style={{
+                      width: `${Math.max(0, Math.min(100, ((item.score ?? 0) / item.maxScore) * 100))}%`,
+                    }}
+                  />
                 </span>
               </div>
             ))}
@@ -1050,7 +1113,15 @@ function App() {
                       : ''}
                   </p>
                 </div>
-                {renderReportContent(selectedHistoryDetail.report, historySubScores, 'history')}
+                {renderReportContent(
+                  selectedHistoryDetail.report,
+                  historySubScores,
+                  'history',
+                  {
+                    minScore: selectedHistoryDetail.min_score ?? 1,
+                    maxScore: selectedHistoryDetail.max_score ?? 5,
+                  },
+                )}
                 <button className="submit-button history-studio-button" type="button" onClick={resetInterview}>
                   <span>Start a new interview</span>
                   <span className="button-arrow" aria-hidden="true">↗</span>
@@ -1101,7 +1172,7 @@ function App() {
                             <p className="card-kicker">YOUR MOMENTUM</p>
                             <h3 id="progress-heading">Progress across sessions</h3>
                           </div>
-                          <span className="progress-chart-scale">Score / 5</span>
+                          <span className="progress-chart-scale">{chartScaleLabel}</span>
                         </div>
                         <div className="progress-chart" role="img" aria-label="Line chart of overall scores across finished sessions">
                           <ResponsiveContainer width="100%" height="100%">
@@ -1114,8 +1185,8 @@ function App() {
                                 tick={{ fill: '#91a095', fontSize: 9 }}
                               />
                               <YAxis
-                                domain={[0, 5]}
-                                ticks={[0, 1, 2, 3, 4, 5]}
+                                domain={[0, chartMaxScore]}
+                                ticks={chartTicks}
                                 axisLine={false}
                                 tickLine={false}
                                 tick={{ fill: '#91a095', fontSize: 9 }}
@@ -1148,7 +1219,7 @@ function App() {
                             <p className="card-kicker">YOUR MOMENTUM</p>
                             <h3>Progress across sessions</h3>
                           </div>
-                          <span className="progress-chart-scale">Score / 5</span>
+                          <span className="progress-chart-scale">{chartScaleLabel}</span>
                         </div>
                         <p role="status">
                           {progressData.length === 1
@@ -1178,8 +1249,8 @@ function App() {
                             </div>
                             {summary.finished ? (
                               <div className="history-card-score">
-                                <strong>{summary.overall_score?.toFixed(1) ?? '—'}</strong>
-                                <span>score</span>
+                                <strong>{summary.overall_score ?? '—'}</strong>
+                                <span>/ {summary.max_score ?? 5}</span>
                               </div>
                             ) : (
                               <span className="history-card-status">Resume</span>
@@ -1221,7 +1292,12 @@ function App() {
                 <p className="card-subtitle">{session.role} · {answeredCount} {answeredCount === 1 ? 'question' : 'questions'}</p>
               </div>
 
-              {renderReportContent(report, { technicalAverage, communicationAverage }, 'studio')}
+              {renderReportContent(
+                report,
+                { technicalAverage, communicationAverage },
+                'studio',
+                { minScore: sessionMinScore, maxScore: sessionMaxScore },
+              )}
 
               <button className="text-button restart-button" type="button" onClick={resetInterview}>
                 Set up another interview <span aria-hidden="true">↗</span>
@@ -1258,7 +1334,7 @@ function App() {
                     {message.evaluation && (
                       <details className="answer-feedback">
                         <summary>
-                          Feedback · Technical {message.evaluation.technical_evaluation.score}/5
+                          Feedback · Technical {message.evaluation.technical_evaluation.score}/{sessionMaxScore}
                         </summary>
                         <div className="feedback-content">
                           <p>{message.evaluation.hr_evaluation.feedback}</p>

@@ -5,7 +5,7 @@ from unittest.mock import patch
 from pydantic import ValidationError
 
 from server.agents import coach
-from server.schemas import SharedState, TranscriptMessage
+from server.schemas import Rubric, SharedState, TranscriptMessage
 
 
 def make_report() -> dict[str, object]:
@@ -140,6 +140,42 @@ class GenerateCoachReportTests(unittest.TestCase):
 
         self.assertEqual([day.day for day in report.seven_day_plan], list(range(1, 8)))
 
+    def test_supports_custom_rubric_score_scale(self) -> None:
+        custom_rubric = Rubric(
+            name="Ten-Point Rubric",
+            min_score=1,
+            max_score=10,
+            criteria=[
+                {
+                    "name": "API fundamentals",
+                    "description": "Understands APIs.",
+                    "weight": 1.0,
+                }
+            ],
+        )
+        response = {**make_report(), "overall_score": 8}
+        with patch.object(
+            coach,
+            "generate_response",
+            return_value=response,
+        ) as generate_response:
+            report = coach.generate_coach_report(
+                SharedState(role="backend intern"),
+                custom_rubric,
+            )
+
+        self.assertEqual(report.overall_score, 8)
+        prompt = generate_response.call_args.args[0]
+        self.assertIn("1 to 10", prompt)
+
+        invalid_response = {**make_report(), "overall_score": 11}
+        with patch.object(coach, "generate_response", return_value=invalid_response):
+            with self.assertRaises(ValidationError):
+                coach.generate_coach_report(
+                    SharedState(role="backend intern"),
+                    custom_rubric,
+                )
+
         response = make_report()
         response["ideal_answers"] = [{"question": "A question?", "answer": "  "}]
         with patch.object(
@@ -163,6 +199,42 @@ class GenerateCoachReportTests(unittest.TestCase):
             report = coach.generate_coach_report(SharedState(role="backend intern"))
 
         self.assertEqual([day.day for day in report.seven_day_plan], list(range(1, 8)))
+
+    def test_supports_custom_rubric_score_scale(self) -> None:
+        custom_rubric = Rubric(
+            name="Ten-Point Rubric",
+            min_score=1,
+            max_score=10,
+            criteria=[
+                {
+                    "name": "API fundamentals",
+                    "description": "Understands APIs.",
+                    "weight": 1.0,
+                }
+            ],
+        )
+        response = {**make_report(), "overall_score": 8}
+        with patch.object(
+            coach,
+            "generate_response",
+            return_value=response,
+        ) as generate_response:
+            report = coach.generate_coach_report(
+                SharedState(role="backend intern"),
+                custom_rubric,
+            )
+
+        self.assertEqual(report.overall_score, 8)
+        prompt = generate_response.call_args.args[0]
+        self.assertIn("1 to 10", prompt)
+
+        invalid_response = {**make_report(), "overall_score": 11}
+        with patch.object(coach, "generate_response", return_value=invalid_response):
+            with self.assertRaises(ValidationError):
+                coach.generate_coach_report(
+                    SharedState(role="backend intern"),
+                    custom_rubric,
+                )
 
 
 if __name__ == "__main__":

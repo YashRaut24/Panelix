@@ -52,7 +52,11 @@ def run_interview(
             f"{result.hr_evaluation.confidence_score}/5"
         )
         if result.report_ready:
-            report = generate_coach_report(state)
+            report = (
+                generate_coach_report(state)
+                if rubric.min_score == 1 and rubric.max_score == 5
+                else generate_coach_report(state, rubric)
+            )
             _print_report(report)
             return state
 

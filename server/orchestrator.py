@@ -6,9 +6,14 @@ from .agents.interviewer import ask_question
 from .agents.technical_evaluator import TechnicalEvaluation, evaluate_answer
 from .schemas import Rubric, SharedState, TranscriptMessage
 
-WEAK_TECHNICAL_SCORE_MAX = 2
-STRONG_TECHNICAL_SCORE_MIN = 4
+WEAK_TECHNICAL_RATIO_MAX = 0.25
+STRONG_TECHNICAL_RATIO_MIN = 0.75
 STRONG_HR_AVERAGE_MIN = 4
+
+
+def _normalize_technical_score(score: int, rubric: Rubric) -> float:
+    span = rubric.max_score - rubric.min_score
+    return (score - rubric.min_score) / span
 
 
 @dataclass(frozen=True)
@@ -77,7 +82,8 @@ def process_answer(
             difficulty_raised=False,
         )
 
-    follow_up = technical_evaluation.score <= WEAK_TECHNICAL_SCORE_MAX
+    technical_ratio = _normalize_technical_score(technical_evaluation.score, rubric)
+    follow_up = technical_ratio <= WEAK_TECHNICAL_RATIO_MAX
     hr_average = (
         hr_evaluation.structure_score
         + hr_evaluation.clarity_score
@@ -85,7 +91,7 @@ def process_answer(
     ) / 3
     difficulty_raised = (
         not follow_up
-        and technical_evaluation.score >= STRONG_TECHNICAL_SCORE_MIN
+        and technical_ratio >= STRONG_TECHNICAL_RATIO_MIN
         and hr_average >= STRONG_HR_AVERAGE_MIN
     )
     if difficulty_raised:

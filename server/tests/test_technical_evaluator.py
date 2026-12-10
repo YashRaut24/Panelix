@@ -117,6 +117,38 @@ class EvaluateAnswerTests(unittest.TestCase):
             "A 404 indicates the resource was not found.",
         )
 
+    def test_supports_custom_rubric_score_scale(self) -> None:
+        custom_rubric = Rubric(
+            name="Custom 10-point",
+            min_score=1,
+            max_score=10,
+            criteria=[
+                {
+                    "name": "API fundamentals",
+                    "description": "Understands HTTP and APIs.",
+                    "weight": 1.0,
+                }
+            ],
+        )
+        with patch.object(
+            technical_evaluator,
+            "generate_response",
+            return_value={
+                "score": 8,
+                "missed_points": [],
+                "ideal_answer": "Detailed 10-point answer.",
+            },
+        ) as generate_response:
+            result = technical_evaluator.evaluate_answer(
+                "What does 404 mean?",
+                "It means resource not found.",
+                custom_rubric,
+            )
+
+        self.assertEqual(result.score, 8)
+        prompt = generate_response.call_args.args[0]
+        self.assertIn("1 to 10", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

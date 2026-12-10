@@ -74,6 +74,8 @@ class SessionSummary(BaseModel):
     question_count: int
     max_questions: int
     finished: bool
+    min_score: int = 1
+    max_score: int = 5
     overall_score: int | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -89,6 +91,8 @@ class SessionDetail(Session):
 class RubricOption(BaseModel):
     id: str
     name: str
+    min_score: int = 1
+    max_score: int = 5
     criteria: list[RubricCriterion]
 
 
@@ -215,6 +219,8 @@ def create_session(
         focus=request.focus,
         difficulty=request.difficulty,
         max_questions=request.max_questions,
+        min_score=rubric.min_score,
+        max_score=rubric.max_score,
     )
     first_question = _run_llm_step(ask_question, session, rubric)
     session.transcript.append(
@@ -293,19 +299,21 @@ def finish_session(
     current_user: CurrentUser,
 ) -> SessionFinishResponse:
     document = _find_owned_session_document(collection, session_id, current_user.id)
+    session = _load_session(document)
+    score_context = {"min_score": session.min_score, "max_score": session.max_score}
     if document.get("report") is not None:
         return SessionFinishResponse(
             id=session_id,
-            report=CoachReport.model_validate(document["report"]),
+            report=CoachReport.model_validate(document["report"], context=score_context),
         )
 
-    session = _load_session(document)
     if session.question_count == 0:
         raise HTTPException(
             status_code=409,
             detail="Session must contain at least one answered question",
         )
-    report = _run_llm_step(generate_coach_report, session)
+    rubric = _load_rubric(document["rubric_name"])
+    report = _run_llm_step(generate_coach_report, session, rubric)
     now = datetime.now(timezone.utc)
     session.completed_at = now
     session.updated_at = now
@@ -327,11 +335,16 @@ def get_session(
     document = _find_owned_session_document(collection, session_id, current_user.id)
     session = _load_session(document)
     raw_report = document.get("report")
+    score_context = {"min_score": session.min_score, "max_score": session.max_score}
     return SessionDetail(
         **session.model_dump(),
         rubric_name=str(document.get("rubric_name", "backend_intern")),
         finished=bool(document.get("finished", False)),
-        report=CoachReport.model_validate(raw_report) if raw_report is not None else None,
+        report=(
+            CoachReport.model_validate(raw_report, context=score_context)
+            if raw_report is not None
+            else None
+        ),
     )
 
 
@@ -361,7 +374,11 @@ def get_session_report(
     document = _find_owned_session_document(collection, session_id, current_user.id)
     if document.get("report") is None:
         raise HTTPException(status_code=404, detail="Session report not found")
-    return CoachReport.model_validate(document["report"])
+    session = _load_session(document)
+    return CoachReport.model_validate(
+        document["report"],
+        context={"min_score": session.min_score, "max_score": session.max_score},
+    )
 
 
 @router.get("", response_model=list[SessionSummary])
@@ -403,6 +420,8 @@ def list_sessions(
                 question_count=session.question_count,
                 max_questions=session.max_questions,
                 finished=bool(document.get("finished", False)),
+                min_score=session.min_score,
+                max_score=session.max_score,
                 overall_score=overall_score,
                 created_at=session.created_at,
                 updated_at=session.updated_at,
@@ -424,6 +443,8 @@ def list_rubrics() -> list[RubricOption]:
             RubricOption(
                 id=rubric_id,
                 name=rubric.name,
+                min_score=rubric.min_score,
+                max_score=rubric.max_score,
                 criteria=rubric.criteria,
             )
         )
