@@ -24,6 +24,7 @@ class SharedState(BaseModel):
 
 class Session(SharedState):
     id: UUID = Field(default_factory=uuid4)
+    user_id: UUID
 
 
 class RubricCriterion(BaseModel):

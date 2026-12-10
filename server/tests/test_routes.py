@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi.testclient import TestClient
 
 from server import db
+from server.auth import get_users_collection
 from server.main import app
 from server.routes import get_sessions_collection
 from server.orchestrator import OrchestrationResult
@@ -30,22 +31,30 @@ class FakeSessionsCollection:
         self.documents[str(document["_id"])] = copy.deepcopy(document)
 
     def find_one(self, query: dict[str, object]) -> dict[str, object] | None:
-        document = self.documents.get(str(query["_id"]))
-        return copy.deepcopy(document) if document is not None else None
+        for document in self.documents.values():
+            if all(document.get(key) == value for key, value in query.items()):
+                return copy.deepcopy(document)
+        return None
 
-    def find(self) -> list[dict[str, object]]:
-        return [copy.deepcopy(document) for document in self.documents.values()]
+    def find(self, query: dict[str, object] | None = None) -> list[dict[str, object]]:
+        if not query:
+            return [copy.deepcopy(document) for document in self.documents.values()]
+        return [
+            copy.deepcopy(document)
+            for document in self.documents.values()
+            if all(document.get(key) == value for key, value in query.items())
+        ]
 
     def update_one(
         self,
         query: dict[str, object],
         update: dict[str, dict[str, object]],
     ) -> FakeUpdateResult:
-        document = self.documents.get(str(query["_id"]))
-        if document is None:
-            return FakeUpdateResult(0)
-        document.update(copy.deepcopy(update["$set"]))
-        return FakeUpdateResult(1)
+        for document in self.documents.values():
+            if all(document.get(key) == value for key, value in query.items()):
+                document.update(copy.deepcopy(update["$set"]))
+                return FakeUpdateResult(1)
+        return FakeUpdateResult(0)
 
 
 def make_report() -> CoachReport:
@@ -73,8 +82,21 @@ def make_report() -> CoachReport:
 class SessionRoutesTests(unittest.TestCase):
     def setUp(self) -> None:
         self.collection = FakeSessionsCollection()
+        self.users = FakeSessionsCollection()
         app.dependency_overrides[get_sessions_collection] = lambda: self.collection
+        app.dependency_overrides[get_users_collection] = lambda: self.users
         self.client = TestClient(app)
+        auth_response = self.client.post(
+            "/api/auth/register",
+            json={
+                "name": "Primary Candidate",
+                "email": "primary@example.com",
+                "password": "password123",
+            },
+        )
+        self.assertEqual(auth_response.status_code, 201, auth_response.text)
+        self.user_id = auth_response.json()["user"]["id"]
+        self.token = auth_response.json()["access_token"]
 
     def tearDown(self) -> None:
         self.client.close()
@@ -411,6 +433,56 @@ class SessionRoutesTests(unittest.TestCase):
             )
         self.assertEqual(unavailable.status_code, 503)
         self.assertIn("not configured", unavailable.json()["detail"].lower())
+
+    def test_requires_authentication_and_isolates_sessions_by_user(self) -> None:
+        with TestClient(app) as unauthenticated:
+            self.assertEqual(unauthenticated.get("/api/sessions").status_code, 401)
+            self.assertEqual(
+                unauthenticated.post("/api/sessions", json={"role": "backend intern"}).status_code,
+                401,
+            )
+
+        with patch(
+            "server.routes.ask_question",
+            return_value=InterviewQuestion(
+                question="What is an API?",
+                topic="API and HTTP fundamentals",
+            ),
+        ):
+            created = self.client.post(
+                "/api/sessions",
+                json={"role": "backend intern"},
+            )
+        self.assertEqual(created.status_code, 201, created.text)
+        session_id = created.json()["id"]
+        self.assertEqual(created.json()["user_id"], self.user_id)
+
+        with TestClient(app) as other_client:
+            other_auth = other_client.post(
+                "/api/auth/register",
+                json={
+                    "name": "Other Candidate",
+                    "email": "other@example.com",
+                    "password": "password123",
+                },
+            )
+            self.assertEqual(other_auth.status_code, 201)
+            self.assertEqual(other_client.get("/api/sessions").json(), [])
+            self.assertEqual(
+                other_client.post(
+                    f"/api/sessions/{session_id}/answer",
+                    json={"answer": "Unauthorized answer"},
+                ).status_code,
+                404,
+            )
+            self.assertEqual(
+                other_client.post(f"/api/sessions/{session_id}/finish").status_code,
+                404,
+            )
+            self.assertEqual(
+                other_client.get(f"/api/sessions/{session_id}/report").status_code,
+                404,
+            )
 
 
 if __name__ == "__main__":

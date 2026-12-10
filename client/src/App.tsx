@@ -161,6 +161,15 @@ type SessionSummary = {
   overall_score?: number
 }
 
+type UserAccount = {
+  id: string
+  name: string
+  email: string
+  created_at: string
+}
+
+axios.defaults.withCredentials = true
+
 function getErrorMessage(error: unknown): string {
   if (axios.isAxiosError<{ detail?: unknown }>(error)) {
     const detail = error.response?.data?.detail
@@ -185,6 +194,14 @@ function getErrorMessage(error: unknown): string {
 }
 
 function App() {
+  const [user, setUser] = useState<UserAccount | null>(null)
+  const [authChecking, setAuthChecking] = useState(true)
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
+  const [authName, setAuthName] = useState('')
+  const [authEmail, setAuthEmail] = useState('')
+  const [authPassword, setAuthPassword] = useState('')
+  const [authLoading, setAuthLoading] = useState(false)
+  const [authError, setAuthError] = useState('')
   const [role, setRole] = useState('Backend Intern')
   const [rubrics, setRubrics] = useState<RubricOption[]>(FALLBACK_RUBRICS)
   const [rubricName, setRubricName] = useState('backend_intern')
@@ -225,6 +242,23 @@ function App() {
   useEffect(() => {
     let cancelled = false
 
+    async function loadSessionUser() {
+      try {
+        const response = await axios.get<UserAccount>('/api/auth/me')
+        if (!cancelled) {
+          setUser(response.data)
+        }
+      } catch {
+        if (!cancelled) {
+          setUser(null)
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthChecking(false)
+        }
+      }
+    }
+
     async function loadRubrics() {
       try {
         const response = await axios.get<RubricOption[]>('/api/rubrics')
@@ -240,6 +274,7 @@ function App() {
       }
     }
 
+    loadSessionUser()
     loadRubrics()
     return () => {
       cancelled = true
@@ -297,6 +332,69 @@ function App() {
     }
   }
 
+  function clearSessionState() {
+    setSession(null)
+    setMessages([])
+    setAnswer('')
+    setAnsweredCount(0)
+    setComplete(false)
+    setReport(null)
+    setReportLoading(false)
+    setView('studio')
+    setHistorySessions([])
+    setSelectedHistorySession(null)
+    setHistoryReport(null)
+    setHistoryError('')
+    setHistoryWarning('')
+    setError('')
+    questionElapsedBaseRef.current = 0
+    questionStartedAtRef.current = null
+    setQuestionElapsedSeconds(0)
+  }
+
+  function handleUnauthorizedError(requestError: unknown): boolean {
+    if (axios.isAxiosError(requestError) && requestError.response?.status === 401) {
+      setUser(null)
+      clearSessionState()
+      setAuthError('Your session expired. Please sign in again.')
+      return true
+    }
+    return false
+  }
+
+  async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (authLoading) return
+
+    setAuthLoading(true)
+    setAuthError('')
+    try {
+      const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login'
+      const payload = authMode === 'register'
+        ? { name: authName, email: authEmail, password: authPassword }
+        : { email: authEmail, password: authPassword }
+      const response = await axios.post<{ user: UserAccount }>(endpoint, payload)
+      setUser(response.data.user)
+      setAuthPassword('')
+      clearSessionState()
+    } catch (requestError: unknown) {
+      setAuthError(getErrorMessage(requestError))
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await axios.post('/api/auth/logout')
+    } catch {
+      // Clear local user state even if logout request fails.
+    }
+    setUser(null)
+    clearSessionState()
+    setAuthError('')
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setLoading(true)
@@ -321,7 +419,9 @@ function App() {
       setAnswer('')
       startQuestionTimer()
     } catch (requestError: unknown) {
-      setError(getErrorMessage(requestError))
+      if (!handleUnauthorizedError(requestError)) {
+        setError(getErrorMessage(requestError))
+      }
     } finally {
       setLoading(false)
     }
@@ -358,8 +458,10 @@ function App() {
         startQuestionTimer()
       }
     } catch (requestError: unknown) {
-      questionStartedAtRef.current = Date.now()
-      setError(getErrorMessage(requestError))
+      if (!handleUnauthorizedError(requestError)) {
+        questionStartedAtRef.current = Date.now()
+        setError(getErrorMessage(requestError))
+      }
     } finally {
       setLoading(false)
     }
@@ -381,10 +483,12 @@ function App() {
       questionStartedAtRef.current = null
       setQuestionElapsedSeconds(0)
     } catch (requestError: unknown) {
-      if (!complete) {
-        questionStartedAtRef.current = Date.now()
+      if (!handleUnauthorizedError(requestError)) {
+        if (!complete) {
+          questionStartedAtRef.current = Date.now()
+        }
+        setError(getErrorMessage(requestError))
       }
-      setError(getErrorMessage(requestError))
     } finally {
       setReportLoading(false)
     }
@@ -441,7 +545,9 @@ function App() {
         )
       }
     } catch (requestError: unknown) {
-      setHistoryError(getErrorMessage(requestError))
+      if (!handleUnauthorizedError(requestError)) {
+        setHistoryError(getErrorMessage(requestError))
+      }
     } finally {
       setHistoryLoading(false)
     }
@@ -460,7 +566,9 @@ function App() {
       setSelectedHistorySession(summary)
       setHistoryReport(response.data)
     } catch (requestError: unknown) {
-      setHistoryError(getErrorMessage(requestError))
+      if (!handleUnauthorizedError(requestError)) {
+        setHistoryError(getErrorMessage(requestError))
+      }
     } finally {
       setHistoryLoading(false)
     }
@@ -518,10 +626,18 @@ function App() {
           terravyn
         </button>
         <div className="topbar-actions">
-          {view === 'studio' && (
+          {user && view === 'studio' && (
             <button className="history-link" type="button" onClick={openHistory}>
               History
             </button>
+          )}
+          {user && (
+            <>
+              <span className="topbar-user" title={user.email}>{user.name}</span>
+              <button className="history-link" type="button" onClick={handleLogout}>
+                Sign out
+              </button>
+            </>
           )}
           <span className="topbar-note"><span className="status-dot" /> Interview studio</span>
         </div>
@@ -551,9 +667,119 @@ function App() {
 
         <div
           className="form-card"
-          aria-busy={loading || reportLoading || historyLoading}
+          aria-busy={authChecking || authLoading || loading || reportLoading || historyLoading}
         >
-          {view === 'history' ? (
+          {authChecking ? (
+            <div className="history-panel">
+              <p className="history-status" role="status">Checking your session…</p>
+            </div>
+          ) : !user ? (
+            <>
+              <div className="card-heading">
+                <p className="card-kicker">{authMode === 'login' ? 'WELCOME BACK' : 'GET STARTED'}</p>
+                <h2 id="auth-heading">
+                  {authMode === 'login' ? 'Sign in to Terravyn' : 'Create your account'}
+                </h2>
+                <p className="card-subtitle">
+                  {authMode === 'login'
+                    ? 'Your interview sessions and coaching reports stay private to your account.'
+                    : 'Keep your practice transcripts, scores, and 7-day plans in one private space.'}
+                </p>
+              </div>
+
+              <form className="setup-form" onSubmit={handleAuthSubmit} aria-labelledby="auth-heading">
+                {authMode === 'register' && (
+                  <div className="field-group">
+                    <label className="field-label" htmlFor="auth-name">Your name</label>
+                    <div className="input-wrap">
+                      <input
+                        id="auth-name"
+                        name="name"
+                        type="text"
+                        value={authName}
+                        onChange={(event) => setAuthName(event.target.value)}
+                        placeholder="e.g. Alex Rivera"
+                        minLength={1}
+                        maxLength={120}
+                        autoComplete="name"
+                        required
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="field-group">
+                  <label className="field-label" htmlFor="auth-email">Email address</label>
+                  <div className="input-wrap">
+                    <input
+                      id="auth-email"
+                      name="email"
+                      type="email"
+                      value={authEmail}
+                      onChange={(event) => setAuthEmail(event.target.value)}
+                      placeholder="you@example.com"
+                      autoComplete="email"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="field-group">
+                  <label className="field-label" htmlFor="auth-password">Password</label>
+                  <div className="input-wrap">
+                    <input
+                      id="auth-password"
+                      name="password"
+                      type="password"
+                      value={authPassword}
+                      onChange={(event) => setAuthPassword(event.target.value)}
+                      placeholder={authMode === 'register' ? 'At least 8 characters' : 'Enter your password'}
+                      minLength={authMode === 'register' ? 8 : 1}
+                      maxLength={128}
+                      autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                      required
+                    />
+                  </div>
+                </div>
+
+                {authError && <p className="error-message" role="alert">{authError}</p>}
+
+                <button
+                  className="submit-button"
+                  type="submit"
+                  disabled={
+                    authLoading
+                    || !authEmail.trim()
+                    || !authPassword
+                    || (authMode === 'register' && !authName.trim())
+                  }
+                >
+                  <span>
+                    {authLoading
+                      ? (authMode === 'register' ? 'Creating account…' : 'Signing in…')
+                      : (authMode === 'register' ? 'Create account' : 'Sign in')}
+                  </span>
+                  {!authLoading && <span className="button-arrow" aria-hidden="true">↗</span>}
+                </button>
+
+                <div className="auth-switch">
+                  <span>
+                    {authMode === 'login' ? 'New to Terravyn?' : 'Already have an account?'}
+                  </span>
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={() => {
+                      setAuthMode((mode) => (mode === 'login' ? 'register' : 'login'))
+                      setAuthError('')
+                    }}
+                  >
+                    {authMode === 'login' ? 'Create an account' : 'Sign in instead'}
+                  </button>
+                </div>
+              </form>
+            </>
+          ) : view === 'history' ? (
             selectedHistorySession && historyReport ? (
               <div className="history-panel">
                 <button

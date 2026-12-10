@@ -14,6 +14,7 @@ from .agents.coach import CoachReport, generate_coach_report
 from .agents.hr_agent import HREvaluation
 from .agents.interviewer import InterviewQuestion, ask_question
 from .agents.technical_evaluator import TechnicalEvaluation
+from .auth import CurrentUser
 from .llm import LLMConfigurationError, LLMServiceError
 from .orchestrator import OrchestrationResult, process_answer
 from .schemas import Difficulty, Rubric, RubricCriterion, Session, TranscriptMessage
@@ -114,6 +115,22 @@ def _load_session(document: dict[str, Any]) -> Session:
     return Session.model_validate(data)
 
 
+def _find_owned_session_document(
+    collection: Collection[dict[str, Any]],
+    session_id: UUID,
+    user_id: UUID,
+) -> dict[str, Any]:
+    document = collection.find_one(
+        {"_id": str(session_id), "user_id": str(user_id)}
+    )
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        )
+    return document
+
+
 def _persist_state(
     collection: Collection[dict[str, Any]],
     session: Session,
@@ -121,7 +138,10 @@ def _persist_state(
 ) -> None:
     values = session.model_dump(mode="json")
     values.update(updates)
-    result = collection.update_one({"_id": str(session.id)}, {"$set": values})
+    result = collection.update_one(
+        {"_id": str(session.id), "user_id": str(session.user_id)},
+        {"$set": values},
+    )
     if result.matched_count != 1:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -159,6 +179,7 @@ def _run_llm_step(action: Callable[..., T], *args: Any, **kwargs: Any) -> T:
 def create_session(
     request: CreateSessionRequest,
     collection: SessionsCollection,
+    current_user: CurrentUser,
 ) -> Session:
     rubric = _load_rubric(request.rubric_name)
     valid_focuses = {"Balanced interview"} | {
@@ -170,6 +191,7 @@ def create_session(
             detail="focus must be Balanced interview or a rubric criterion",
         )
     session = Session(
+        user_id=current_user.id,
         role=request.role,
         focus=request.focus,
         difficulty=request.difficulty,
@@ -184,6 +206,7 @@ def create_session(
     document.update(
         {
             "_id": str(session.id),
+            "user_id": str(current_user.id),
             "rubric_name": request.rubric_name,
             "finished": False,
             "report": None,
@@ -201,10 +224,9 @@ def submit_answer(
     session_id: UUID,
     request: SubmitAnswerRequest,
     collection: SessionsCollection,
+    current_user: CurrentUser,
 ) -> SessionAnswerResponse:
-    document = collection.find_one({"_id": str(session_id)})
-    if document is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+    document = _find_owned_session_document(collection, session_id, current_user.id)
     if document.get("finished"):
         raise HTTPException(status_code=409, detail="Session is already finished")
 
@@ -241,10 +263,9 @@ def submit_answer(
 def finish_session(
     session_id: UUID,
     collection: SessionsCollection,
+    current_user: CurrentUser,
 ) -> SessionFinishResponse:
-    document = collection.find_one({"_id": str(session_id)})
-    if document is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+    document = _find_owned_session_document(collection, session_id, current_user.id)
     if document.get("report") is not None:
         return SessionFinishResponse(
             id=session_id,
@@ -271,19 +292,21 @@ def finish_session(
 def get_session_report(
     session_id: UUID,
     collection: SessionsCollection,
+    current_user: CurrentUser,
 ) -> CoachReport:
-    document = collection.find_one({"_id": str(session_id)})
-    if document is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+    document = _find_owned_session_document(collection, session_id, current_user.id)
     if document.get("report") is None:
         raise HTTPException(status_code=404, detail="Session report not found")
     return CoachReport.model_validate(document["report"])
 
 
 @router.get("", response_model=list[SessionSummary])
-def list_sessions(collection: SessionsCollection) -> list[SessionSummary]:
+def list_sessions(
+    collection: SessionsCollection,
+    current_user: CurrentUser,
+) -> list[SessionSummary]:
     summaries = []
-    for document in collection.find():
+    for document in collection.find({"user_id": str(current_user.id)}):
         session = _load_session(document)
         summaries.append(
             SessionSummary(
