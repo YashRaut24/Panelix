@@ -319,6 +319,7 @@ function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [answer, setAnswer] = useState('')
+  const [streamingQuestion, setStreamingQuestion] = useState<string | null>(null)
   const [answeredCount, setAnsweredCount] = useState(0)
   const [complete, setComplete] = useState(false)
   const [report, setReport] = useState<CoachReport | null>(null)
@@ -406,7 +407,7 @@ function App() {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages, loading])
+  }, [messages, loading, streamingQuestion])
 
   useEffect(() => {
     if (!activeSessionId || complete || loading || reportLoading || currentQuestion === 0) return
@@ -480,6 +481,7 @@ function App() {
     setSession(null)
     setMessages([])
     setAnswer('')
+    setStreamingQuestion(null)
     setAnsweredCount(0)
     setComplete(false)
     setReport(null)
@@ -577,37 +579,152 @@ function App() {
     event.preventDefault()
     if (!session || !answer.trim() || loading || reportLoading || complete) return
 
+    const trimmedAnswer = answer.trim()
     pauseQuestionTimer()
     setLoading(true)
     setError('')
-    try {
-      const response = await axios.post<AnswerEvaluation>(
-        `/api/sessions/${session.id}/answer`,
-        { answer },
-      )
+    setStreamingQuestion(null)
+
+    let candidateInserted = false
+    let finished = false
+
+    const upsertCandidateEvaluation = (evaluation: AnswerEvaluation) => {
       const candidateMessage: ChatMessage = {
         role: 'candidate',
-        content: answer.trim(),
-        evaluation: response.data,
+        content: trimmedAnswer,
+        evaluation,
       }
-      setMessages((currentMessages) => [
-        ...currentMessages,
-        candidateMessage,
-        ...(response.data.next_question
-          ? [{ role: 'interviewer' as const, content: response.data.next_question }]
-          : []),
-      ])
-      setAnsweredCount((count) => count + 1)
-      setComplete(response.data.report_ready)
-      setAnswer('')
-      if (response.data.next_question) {
-        startQuestionTimer()
+      if (!candidateInserted) {
+        candidateInserted = true
+        setMessages((currentMessages) => [...currentMessages, candidateMessage])
+      } else {
+        setMessages((currentMessages) => [
+          ...currentMessages.slice(0, -1),
+          candidateMessage,
+        ])
+      }
+    }
+
+    try {
+      const response = await fetch(`/api/sessions/${session.id}/answer/stream`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer }),
+      })
+
+      if (!response.ok) {
+        if (response.status === 401) {
+          setUser(null)
+          clearSessionState()
+          setAuthError('Your session expired. Please sign in again.')
+          return
+        }
+        let detail = 'Your request could not be completed. Please try again.'
+        try {
+          const payload = (await response.json()) as { detail?: unknown }
+          if (typeof payload.detail === 'string') {
+            detail = payload.detail
+          } else if (Array.isArray(payload.detail)) {
+            const messagesList = payload.detail
+              .map((item) => (typeof item === 'object' && item !== null && 'msg' in item && typeof item.msg === 'string' ? item.msg : ''))
+              .filter(Boolean)
+            if (messagesList.length > 0) detail = messagesList.join(' ')
+          }
+        } catch {
+          // Use fallback error message when response body is not JSON.
+        }
+        throw new Error(detail)
+      }
+
+      if (!response.body) {
+        throw new Error('Streaming response is unavailable.')
+      }
+
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        buffer = buffer.replace(/\r\n/g, '\n')
+
+        let boundaryIndex = buffer.indexOf('\n\n')
+        while (boundaryIndex !== -1) {
+          const rawEvent = buffer.slice(0, boundaryIndex)
+          buffer = buffer.slice(boundaryIndex + 2)
+          boundaryIndex = buffer.indexOf('\n\n')
+
+          let eventName = 'message'
+          const dataLines: string[] = []
+          for (const line of rawEvent.split('\n')) {
+            if (line.startsWith('event:')) {
+              eventName = line.slice(6).trim()
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trimStart())
+            }
+          }
+          if (dataLines.length === 0) continue
+
+          const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+          if (eventName === 'evaluation') {
+            upsertCandidateEvaluation({
+              technical_evaluation: parsed.technical_evaluation as AnswerEvaluation['technical_evaluation'],
+              hr_evaluation: parsed.hr_evaluation as AnswerEvaluation['hr_evaluation'],
+              next_question: null,
+              report_ready: false,
+              follow_up: Boolean(parsed.follow_up),
+              difficulty_raised: Boolean(parsed.difficulty_raised),
+            })
+            setAnswer('')
+          } else if (eventName === 'question_delta') {
+            const delta = typeof parsed.delta === 'string' ? parsed.delta : ''
+            if (delta) {
+              setStreamingQuestion((prev) => (prev ?? '') + delta)
+            }
+          } else if (eventName === 'done') {
+            const donePayload = parsed as unknown as AnswerEvaluation
+            upsertCandidateEvaluation(donePayload)
+            if (donePayload.next_question) {
+              setMessages((currentMessages) => [
+                ...currentMessages,
+                { role: 'interviewer', content: donePayload.next_question as string },
+              ])
+            }
+            setStreamingQuestion(null)
+            setAnsweredCount((count) => count + 1)
+            setComplete(donePayload.report_ready)
+            setAnswer('')
+            if (donePayload.next_question) {
+              startQuestionTimer()
+            }
+            finished = true
+          } else if (eventName === 'error') {
+            const detail = typeof parsed.detail === 'string'
+              ? parsed.detail
+              : 'Something went wrong. Please try again.'
+            throw new Error(detail)
+          }
+        }
+      }
+
+      if (!finished) {
+        throw new Error('The interview stream ended unexpectedly. Please try again.')
       }
     } catch (requestError: unknown) {
-      if (!handleUnauthorizedError(requestError)) {
-        questionStartedAtRef.current = Date.now()
-        setError(getErrorMessage(requestError))
+      if (candidateInserted && !finished) {
+        setMessages((currentMessages) => currentMessages.slice(0, -1))
+        setAnswer(trimmedAnswer)
       }
+      setStreamingQuestion(null)
+      questionStartedAtRef.current = Date.now()
+      setError(
+        requestError instanceof Error && requestError.message
+          ? requestError.message
+          : getErrorMessage(requestError),
+      )
     } finally {
       setLoading(false)
     }
@@ -741,6 +858,7 @@ function App() {
     setSession(null)
     setMessages([])
     setAnswer('')
+    setStreamingQuestion(null)
     setAnsweredCount(0)
     setComplete(false)
     setReport(null)
@@ -1357,12 +1475,22 @@ function App() {
                   </div>
                 ))}
                 {loading && (
-                  <div className="chat-message interviewer typing-message" role="status" aria-label="Interviewer is thinking">
-                    <span className="message-author">Terravyn</span>
-                    <span className="typing-indicator" aria-hidden="true">
-                      <span /><span /><span />
-                    </span>
-                  </div>
+                  streamingQuestion ? (
+                    <div className="chat-message interviewer" role="status" aria-label="Interviewer is responding">
+                      <span className="message-author">Terravyn</span>
+                      <p className="message-bubble">
+                        {streamingQuestion}
+                        <span className="streaming-cursor" aria-hidden="true" />
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="chat-message interviewer typing-message" role="status" aria-label="Interviewer is thinking">
+                      <span className="message-author">Terravyn</span>
+                      <span className="typing-indicator" aria-hidden="true">
+                        <span /><span /><span />
+                      </span>
+                    </div>
+                  )
                 )}
                 {complete && (
                   <p className="chat-complete-note" role="status">

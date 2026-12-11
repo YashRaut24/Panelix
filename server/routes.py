@@ -1,11 +1,13 @@
+import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, Any, Callable, TypeVar
+from typing import Annotated, Any, Awaitable, Callable, TypeVar
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import StreamingResponse
 from openai import OpenAIError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pymongo import DESCENDING, ReturnDocument
@@ -14,11 +16,17 @@ from pymongo.collection import Collection
 from . import db
 from .agents.coach import CoachReport, generate_coach_report
 from .agents.hr_agent import HREvaluation
-from .agents.interviewer import InterviewQuestion, ask_question
+from .agents.interviewer import InterviewQuestion, ask_question, ask_question_stream
 from .agents.technical_evaluator import TechnicalEvaluation
 from .auth import CurrentUser
 from .llm import LLMConfigurationError, LLMServiceError
-from .orchestrator import OrchestrationResult, process_answer
+from .orchestrator import (
+    OrchestrationResult,
+    evaluate_turn_async,
+    process_answer,
+    process_answer_async,
+    record_next_question,
+)
 from .rate_limit import llm_rate_limiter
 from .schemas import (
     Difficulty,
@@ -31,6 +39,8 @@ from .schemas import (
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+_DEFAULT_PROCESS_ANSWER = process_answer
+_DEFAULT_ASK_QUESTION = ask_question
 
 SESSION_LOCK_TTL_SECONDS = 120
 MAX_ROLE_LENGTH = 120
@@ -307,14 +317,48 @@ def _run_llm_step(action: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         ) from error
 
 
+async def _run_llm_step_async(
+    action: Callable[..., Awaitable[T]],
+    *args: Any,
+    **kwargs: Any,
+) -> T:
+    try:
+        return await action(*args, **kwargs)
+    except LLMConfigurationError as error:
+        logger.error("LLM configuration error: %s", error)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI interviewer service is not configured.",
+        ) from error
+    except (
+        LLMServiceError,
+        OpenAIError,
+        ValidationError,
+        ValueError,
+        TypeError,
+    ) as error:
+        logger.exception("AI step failed: %s", error)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "The AI interviewer could not generate a valid response. "
+                "Please try again."
+            ),
+        ) from error
+
+
+def _format_sse(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
 @router.post("", response_model=Session, status_code=status.HTTP_201_CREATED)
-def create_session(
+async def create_session(
     request: CreateSessionRequest,
     collection: SessionsCollection,
     current_user: CurrentUser,
     _: Annotated[None, Depends(enforce_llm_rate_limit)],
 ) -> Session:
-    rubric = _load_rubric(request.rubric_name)
+    rubric = await asyncio.to_thread(_load_rubric, request.rubric_name)
     valid_focuses = {"Balanced interview"} | {
         criterion.name for criterion in rubric.criteria
     }
@@ -332,7 +376,12 @@ def create_session(
         min_score=rubric.min_score,
         max_score=rubric.max_score,
     )
-    first_question = _run_llm_step(ask_question, session, rubric)
+    first_question = await _run_llm_step_async(
+        asyncio.to_thread,
+        ask_question,
+        session,
+        rubric,
+    )
     session.transcript.append(
         TranscriptMessage(role="interviewer", content=first_question.question)
     )
@@ -349,7 +398,7 @@ def create_session(
             "processing_expires_at": None,
         }
     )
-    collection.insert_one(document)
+    await asyncio.to_thread(collection.insert_one, document)
     return session
 
 
@@ -357,14 +406,15 @@ def create_session(
     "/{session_id}/answer",
     response_model=SessionAnswerResponse,
 )
-def submit_answer(
+async def submit_answer(
     session_id: UUID,
     request: SubmitAnswerRequest,
     collection: SessionsCollection,
     current_user: CurrentUser,
     _: Annotated[None, Depends(enforce_llm_rate_limit)],
 ) -> SessionAnswerResponse:
-    document, lock_token = _acquire_session_lock(
+    document, lock_token = await asyncio.to_thread(
+        _acquire_session_lock,
         collection,
         session_id,
         current_user.id,
@@ -373,19 +423,29 @@ def submit_answer(
     try:
         session = _load_session(document)
         expected_version = session.version
-        rubric = _load_rubric(document["rubric_name"])
+        rubric = await asyncio.to_thread(_load_rubric, document["rubric_name"])
         if not session.transcript or session.transcript[-1].role != "interviewer":
             raise HTTPException(
                 status_code=409,
                 detail="Session has no unanswered interviewer question",
             )
-        result: OrchestrationResult = _run_llm_step(
-            process_answer,
-            session,
-            session.transcript[-1].content,
-            request.answer,
-            rubric,
-        )
+        if process_answer is _DEFAULT_PROCESS_ANSWER:
+            result: OrchestrationResult = await _run_llm_step_async(
+                process_answer_async,
+                session,
+                session.transcript[-1].content,
+                request.answer,
+                rubric,
+            )
+        else:
+            result = await _run_llm_step_async(
+                asyncio.to_thread,
+                process_answer,
+                session,
+                session.transcript[-1].content,
+                request.answer,
+                rubric,
+            )
         turn_evaluation = TurnEvaluation(
             technical_evaluation=result.technical_evaluation,
             hr_evaluation=result.hr_evaluation,
@@ -394,7 +454,8 @@ def submit_answer(
         )
         session.evaluations.append(turn_evaluation)
         session.updated_at = datetime.now(timezone.utc)
-        _persist_state(
+        await asyncio.to_thread(
+            _persist_state,
             collection,
             session,
             expected_version=expected_version,
@@ -412,20 +473,211 @@ def submit_answer(
         )
     finally:
         if not committed:
-            _release_session_lock(collection, session_id, current_user.id, lock_token)
+            await asyncio.to_thread(
+                _release_session_lock,
+                collection,
+                session_id,
+                current_user.id,
+                lock_token,
+            )
+
+
+@router.post("/{session_id}/answer/stream")
+async def submit_answer_stream(
+    session_id: UUID,
+    request: SubmitAnswerRequest,
+    collection: SessionsCollection,
+    current_user: CurrentUser,
+    _: Annotated[None, Depends(enforce_llm_rate_limit)],
+) -> StreamingResponse:
+    document, lock_token = await asyncio.to_thread(
+        _acquire_session_lock,
+        collection,
+        session_id,
+        current_user.id,
+    )
+    try:
+        session = _load_session(document)
+        expected_version = session.version
+        rubric = await asyncio.to_thread(_load_rubric, document["rubric_name"])
+        if not session.transcript or session.transcript[-1].role != "interviewer":
+            raise HTTPException(
+                status_code=409,
+                detail="Session has no unanswered interviewer question",
+            )
+    except BaseException:
+        await asyncio.to_thread(
+            _release_session_lock,
+            collection,
+            session_id,
+            current_user.id,
+            lock_token,
+        )
+        raise
+
+    current_question = session.transcript[-1].content
+
+    async def event_stream():
+        committed = False
+        try:
+            if process_answer is not _DEFAULT_PROCESS_ANSWER:
+                result = await asyncio.to_thread(
+                    process_answer,
+                    session,
+                    current_question,
+                    request.answer,
+                    rubric,
+                )
+                yield _format_sse(
+                    "evaluation",
+                    {
+                        "technical_evaluation": result.technical_evaluation.model_dump(mode="json"),
+                        "hr_evaluation": result.hr_evaluation.model_dump(mode="json"),
+                        "follow_up": result.follow_up,
+                        "difficulty_raised": result.difficulty_raised,
+                    },
+                )
+                if result.next_question:
+                    yield _format_sse("question_delta", {"delta": result.next_question})
+            else:
+                routing = await evaluate_turn_async(
+                    session,
+                    current_question,
+                    request.answer,
+                    rubric,
+                )
+                yield _format_sse(
+                    "evaluation",
+                    {
+                        "technical_evaluation": routing.technical_evaluation.model_dump(mode="json"),
+                        "hr_evaluation": routing.hr_evaluation.model_dump(mode="json"),
+                        "follow_up": routing.follow_up,
+                        "difficulty_raised": routing.difficulty_raised,
+                    },
+                )
+
+                next_question: str | None = None
+                if not routing.report_ready:
+                    if ask_question is not _DEFAULT_ASK_QUESTION:
+                        interviewer_result = await asyncio.to_thread(
+                            ask_question,
+                            session,
+                            rubric,
+                            follow_up=routing.follow_up,
+                        )
+                        next_question = record_next_question(session, interviewer_result)
+                        yield _format_sse("question_delta", {"delta": next_question})
+                    else:
+                        interviewer_result: InterviewQuestion | None = None
+                        async for kind, value in ask_question_stream(
+                            session,
+                            rubric,
+                            follow_up=routing.follow_up,
+                        ):
+                            if kind == "delta":
+                                yield _format_sse("question_delta", {"delta": str(value)})
+                            elif isinstance(value, InterviewQuestion):
+                                interviewer_result = value
+                        if interviewer_result is None:
+                            raise LLMServiceError("Interviewer stream produced no question")
+                        next_question = record_next_question(session, interviewer_result)
+
+                result = OrchestrationResult(
+                    technical_evaluation=routing.technical_evaluation,
+                    hr_evaluation=routing.hr_evaluation,
+                    next_question=next_question,
+                    report_ready=routing.report_ready,
+                    follow_up=routing.follow_up,
+                    difficulty_raised=routing.difficulty_raised,
+                )
+
+            turn_evaluation = TurnEvaluation(
+                technical_evaluation=result.technical_evaluation,
+                hr_evaluation=result.hr_evaluation,
+                follow_up=result.follow_up,
+                difficulty_raised=result.difficulty_raised,
+            )
+            session.evaluations.append(turn_evaluation)
+            session.updated_at = datetime.now(timezone.utc)
+            await asyncio.to_thread(
+                _persist_state,
+                collection,
+                session,
+                expected_version=expected_version,
+                lock_token=lock_token,
+            )
+            committed = True
+
+            payload = SessionAnswerResponse(
+                id=session.id,
+                technical_evaluation=result.technical_evaluation,
+                hr_evaluation=result.hr_evaluation,
+                next_question=result.next_question,
+                report_ready=result.report_ready,
+                follow_up=result.follow_up,
+                difficulty_raised=result.difficulty_raised,
+            )
+            yield _format_sse("done", payload.model_dump(mode="json"))
+        except LLMConfigurationError as error:
+            logger.error("LLM configuration error during stream: %s", error)
+            yield _format_sse("error", {"detail": "AI interviewer service is not configured."})
+        except HTTPException as error:
+            yield _format_sse("error", {"detail": str(error.detail)})
+        except (
+            LLMServiceError,
+            OpenAIError,
+            ValidationError,
+            ValueError,
+            TypeError,
+        ) as error:
+            logger.exception("AI streaming step failed: %s", error)
+            yield _format_sse(
+                "error",
+                {
+                    "detail": (
+                        "The AI interviewer could not generate a valid response. "
+                        "Please try again."
+                    )
+                },
+            )
+        finally:
+            if not committed:
+                await asyncio.shield(
+                    asyncio.to_thread(
+                        _release_session_lock,
+                        collection,
+                        session_id,
+                        current_user.id,
+                        lock_token,
+                    )
+                )
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post(
     "/{session_id}/finish",
     response_model=SessionFinishResponse,
 )
-def finish_session(
+async def finish_session(
     session_id: UUID,
     collection: SessionsCollection,
     current_user: CurrentUser,
     _: Annotated[None, Depends(enforce_llm_rate_limit)],
 ) -> SessionFinishResponse:
-    existing = _find_owned_session_document(collection, session_id, current_user.id)
+    existing = await asyncio.to_thread(
+        _find_owned_session_document,
+        collection,
+        session_id,
+        current_user.id,
+    )
     if existing.get("report") is not None:
         existing_session = _load_session(existing)
         return SessionFinishResponse(
@@ -440,14 +692,16 @@ def finish_session(
         )
 
     try:
-        document, lock_token = _acquire_session_lock(
+        document, lock_token = await asyncio.to_thread(
+            _acquire_session_lock,
             collection,
             session_id,
             current_user.id,
         )
     except HTTPException as error:
         if error.status_code == status.HTTP_409_CONFLICT:
-            refreshed = _find_owned_session_document(
+            refreshed = await asyncio.to_thread(
+                _find_owned_session_document,
                 collection,
                 session_id,
                 current_user.id,
@@ -475,12 +729,18 @@ def finish_session(
                 status_code=409,
                 detail="Session must contain at least one answered question",
             )
-        rubric = _load_rubric(document["rubric_name"])
-        report = _run_llm_step(generate_coach_report, session, rubric)
+        rubric = await asyncio.to_thread(_load_rubric, document["rubric_name"])
+        report = await _run_llm_step_async(
+            asyncio.to_thread,
+            generate_coach_report,
+            session,
+            rubric,
+        )
         now = datetime.now(timezone.utc)
         session.completed_at = now
         session.updated_at = now
-        _persist_state(
+        await asyncio.to_thread(
+            _persist_state,
             collection,
             session,
             expected_version=expected_version,
@@ -492,16 +752,27 @@ def finish_session(
         return SessionFinishResponse(id=session.id, report=report)
     finally:
         if not committed:
-            _release_session_lock(collection, session_id, current_user.id, lock_token)
+            await asyncio.to_thread(
+                _release_session_lock,
+                collection,
+                session_id,
+                current_user.id,
+                lock_token,
+            )
 
 
 @router.get("/{session_id}", response_model=SessionDetail)
-def get_session(
+async def get_session(
     session_id: UUID,
     collection: SessionsCollection,
     current_user: CurrentUser,
 ) -> SessionDetail:
-    document = _find_owned_session_document(collection, session_id, current_user.id)
+    document = await asyncio.to_thread(
+        _find_owned_session_document,
+        collection,
+        session_id,
+        current_user.id,
+    )
     session = _load_session(document)
     raw_report = document.get("report")
     score_context = {"min_score": session.min_score, "max_score": session.max_score}
@@ -518,13 +789,14 @@ def get_session(
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_session(
+async def delete_session(
     session_id: UUID,
     collection: SessionsCollection,
     current_user: CurrentUser,
 ) -> Response:
-    result = collection.delete_one(
-        {"_id": str(session_id), "user_id": str(current_user.id)}
+    result = await asyncio.to_thread(
+        collection.delete_one,
+        {"_id": str(session_id), "user_id": str(current_user.id)},
     )
     if result.deleted_count != 1:
         raise HTTPException(
@@ -535,12 +807,17 @@ def delete_session(
 
 
 @router.get("/{session_id}/report", response_model=CoachReport)
-def get_session_report(
+async def get_session_report(
     session_id: UUID,
     collection: SessionsCollection,
     current_user: CurrentUser,
 ) -> CoachReport:
-    document = _find_owned_session_document(collection, session_id, current_user.id)
+    document = await asyncio.to_thread(
+        _find_owned_session_document,
+        collection,
+        session_id,
+        current_user.id,
+    )
     if document.get("report") is None:
         raise HTTPException(status_code=404, detail="Session report not found")
     session = _load_session(document)
@@ -550,8 +827,24 @@ def get_session_report(
     )
 
 
+def _fetch_session_page(
+    collection: Collection[dict[str, Any]],
+    query: dict[str, Any],
+    offset: int,
+    limit: int,
+) -> tuple[int, list[dict[str, Any]]]:
+    total_count = collection.count_documents(query)
+    cursor = (
+        collection.find(query)
+        .sort("created_at", DESCENDING)
+        .skip(offset)
+        .limit(limit)
+    )
+    return total_count, list(cursor)
+
+
 @router.get("", response_model=list[SessionSummary])
-def list_sessions(
+async def list_sessions(
     response: Response,
     collection: SessionsCollection,
     current_user: CurrentUser,
@@ -563,17 +856,17 @@ def list_sessions(
     if finished is not None:
         query["finished"] = finished
 
-    total_count = collection.count_documents(query)
+    total_count, documents = await asyncio.to_thread(
+        _fetch_session_page,
+        collection,
+        query,
+        offset,
+        limit,
+    )
     response.headers["X-Total-Count"] = str(total_count)
 
     summaries = []
-    cursor = (
-        collection.find(query)
-        .sort("created_at", DESCENDING)
-        .skip(offset)
-        .limit(limit)
-    )
-    for document in cursor:
+    for document in documents:
         session = _load_session(document)
         raw_report = document.get("report")
         overall_score = (
@@ -600,8 +893,7 @@ def list_sessions(
     return summaries
 
 
-@rubrics_router.get("", response_model=list[RubricOption])
-def list_rubrics() -> list[RubricOption]:
+def _load_all_rubrics() -> list[RubricOption]:
     rubrics: list[RubricOption] = []
     for rubric_path in sorted(RUBRICS_DIR.glob("*.json")):
         rubric_id = rubric_path.stem
@@ -618,3 +910,8 @@ def list_rubrics() -> list[RubricOption]:
             )
         )
     return rubrics
+
+
+@rubrics_router.get("", response_model=list[RubricOption])
+async def list_rubrics() -> list[RubricOption]:
+    return await asyncio.to_thread(_load_all_rubrics)

@@ -1,5 +1,5 @@
 import json
-from typing import Annotated
+from typing import Annotated, AsyncIterator, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
@@ -7,6 +7,7 @@ from ..llm import (
     compact_notes,
     compact_transcript_for_interviewer,
     generate_response,
+    stream_structured_response,
 )
 from ..schemas import Rubric, SharedState
 
@@ -82,12 +83,12 @@ def _validate_interview_question(
     return InterviewQuestion(question=result.question, topic=topic)
 
 
-def ask_question(
+def _build_interviewer_context(
     state: SharedState,
     rubric: Rubric,
     *,
-    follow_up: bool = False,
-) -> InterviewQuestion:
+    follow_up: bool,
+) -> tuple[dict[str, object], list[str]]:
     remaining_topics = [
         criterion.name
         for criterion in rubric.criteria
@@ -110,6 +111,20 @@ def ask_question(
     }
     if omitted_messages > 0:
         context["omitted_earlier_messages"] = omitted_messages
+    return context, remaining_topics
+
+
+def ask_question(
+    state: SharedState,
+    rubric: Rubric,
+    *,
+    follow_up: bool = False,
+) -> InterviewQuestion:
+    context, remaining_topics = _build_interviewer_context(
+        state,
+        rubric,
+        follow_up=follow_up,
+    )
 
     def validate_response(payload: dict[str, object]) -> InterviewQuestion:
         return _validate_interview_question(
@@ -135,3 +150,47 @@ def ask_question(
         remaining_topics=remaining_topics,
         follow_up=follow_up,
     )
+
+
+async def ask_question_stream(
+    state: SharedState,
+    rubric: Rubric,
+    *,
+    follow_up: bool = False,
+) -> AsyncIterator[tuple[Literal["delta", "result"], str | InterviewQuestion]]:
+    context, remaining_topics = _build_interviewer_context(
+        state,
+        rubric,
+        follow_up=follow_up,
+    )
+
+    def validate_response(payload: dict[str, object]) -> InterviewQuestion:
+        return _validate_interview_question(
+            payload,
+            state=state,
+            rubric=rubric,
+            remaining_topics=remaining_topics,
+            follow_up=follow_up,
+        )
+
+    async for kind, value in stream_structured_response(
+        INTERVIEWER_PROMPT,
+        [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
+        stream_field="question",
+        response_model=InterviewQuestion,
+        validator=validate_response,
+        temperature=0.3,
+    ):
+        if kind == "delta":
+            yield ("delta", str(value))
+        else:
+            yield (
+                "result",
+                _validate_interview_question(
+                    value,
+                    state=state,
+                    rubric=rubric,
+                    remaining_topics=remaining_topics,
+                    follow_up=follow_up,
+                ),
+            )

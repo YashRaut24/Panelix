@@ -1,14 +1,16 @@
+import asyncio
 import json
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from openai import APITimeoutError
 from pydantic import BaseModel, ConfigDict, Field
 
 from server import llm
 from server.llm import (
+    JsonStringFieldExtractor,
     LLMConfigurationError,
     LLMServiceError,
     compact_notes,
@@ -156,6 +158,49 @@ class GenerateResponseTests(unittest.TestCase):
             sum(len(str(item["content"])) for item in coach_msgs),
             4000,
         )
+
+    def test_json_string_field_extractor_handles_chunk_boundaries_and_key_order(self) -> None:
+        extractor = JsonStringFieldExtractor("question")
+        payload = '{"topic": "API and HTTP fundamentals", "question": "Line 1\\n\\"Quoted\\" \\u00e9"}'
+        deltas: list[str] = []
+        for idx in range(0, len(payload), 3):
+            delta = extractor.feed(payload[idx : idx + 3])
+            if delta:
+                deltas.append(delta)
+
+        self.assertEqual("".join(deltas), 'Line 1\n"Quoted" é')
+
+    def test_stream_structured_response_yields_deltas_and_validated_result(self) -> None:
+        async def fake_stream():
+            for piece in ('{"score": 5, "ans', 'wer": "Clear ', 'reply"}'):
+                yield SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(content=piece, refusal=None)
+                        )
+                    ]
+                )
+
+        fake_async_client = MagicMock()
+        fake_async_client.chat.completions.create = AsyncMock(return_value=fake_stream())
+
+        async def collect():
+            events = []
+            with patch.object(llm, "_get_async_client", return_value=fake_async_client):
+                async for item in llm.stream_structured_response(
+                    "System prompt",
+                    [{"role": "user", "content": "Hello"}],
+                    stream_field="answer",
+                    response_model=SampleOutput,
+                ):
+                    events.append(item)
+            return events
+
+        events = asyncio.run(collect())
+        deltas = [value for kind, value in events if kind == "delta"]
+        results = [value for kind, value in events if kind == "result"]
+        self.assertEqual("".join(deltas), "Clear reply")
+        self.assertEqual(results, [{"score": 5, "answer": "Clear reply"}])
 
 
 if __name__ == "__main__":

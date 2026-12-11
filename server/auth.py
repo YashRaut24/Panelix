@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -257,7 +258,7 @@ def _set_auth_cookie(response: Response, token: str) -> None:
     )
 
 
-def get_current_user(
+async def get_current_user(
     request: Request,
     users_collection: UsersCollection,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
@@ -282,7 +283,7 @@ def get_current_user(
     except ValueError as error:
         raise unauthorized from error
 
-    document = users_collection.find_one({"_id": user_id})
+    document = await asyncio.to_thread(users_collection.find_one, {"_id": user_id})
     if document is None:
         raise unauthorized
 
@@ -298,12 +299,15 @@ CurrentUser = Annotated[UserPublic, Depends(get_current_user)]
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(enforce_auth_rate_limit)],
 )
-def register(
+async def register(
     request: RegisterRequest,
     response: Response,
     users_collection: UsersCollection,
 ) -> AuthResponse:
-    existing = users_collection.find_one({"email": request.email})
+    existing = await asyncio.to_thread(
+        users_collection.find_one,
+        {"email": request.email},
+    )
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -318,16 +322,17 @@ def register(
         email=request.email,
         created_at=created_at,
     )
+    password_hash = await asyncio.to_thread(hash_password, request.password)
     document = {
         "_id": str(user_id),
         "id": str(user_id),
         "name": user.name,
         "email": user.email,
-        "password_hash": hash_password(request.password),
+        "password_hash": password_hash,
         "created_at": created_at.isoformat(),
     }
     try:
-        users_collection.insert_one(document)
+        await asyncio.to_thread(users_collection.insert_one, document)
     except DuplicateKeyError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -343,20 +348,28 @@ def register(
     response_model=AuthResponse,
     dependencies=[Depends(enforce_auth_rate_limit)],
 )
-def login(
+async def login(
     request: LoginRequest,
     response: Response,
     users_collection: UsersCollection,
 ) -> AuthResponse:
-    document = users_collection.find_one({"email": request.email})
+    document = await asyncio.to_thread(
+        users_collection.find_one,
+        {"email": request.email},
+    )
     if document is None:
-        verify_password(request.password, DUMMY_PASSWORD_HASH)
+        await asyncio.to_thread(verify_password, request.password, DUMMY_PASSWORD_HASH)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
-    if not verify_password(request.password, str(document.get("password_hash", ""))):
+    is_valid = await asyncio.to_thread(
+        verify_password,
+        request.password,
+        str(document.get("password_hash", "")),
+    )
+    if not is_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -369,11 +382,11 @@ def login(
 
 
 @auth_router.post("/logout")
-def logout(response: Response) -> dict[str, str]:
+async def logout(response: Response) -> dict[str, str]:
     response.delete_cookie(key=AUTH_COOKIE_NAME, path="/")
     return {"status": "ok"}
 
 
 @auth_router.get("/me", response_model=UserPublic)
-def get_me(current_user: CurrentUser) -> UserPublic:
+async def get_me(current_user: CurrentUser) -> UserPublic:
     return current_user

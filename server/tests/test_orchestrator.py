@@ -1,3 +1,4 @@
+import asyncio
 import threading
 import unittest
 from unittest.mock import patch
@@ -420,6 +421,55 @@ class ProcessAnswerTests(unittest.TestCase):
         self.assertFalse(strong_result.follow_up)
         self.assertTrue(strong_result.difficulty_raised)
         self.assertEqual(strong_state.difficulty, "medium")
+
+    def test_process_answer_async_runs_evaluators_concurrently(self) -> None:
+        state = make_state()
+        rubric = make_rubric()
+        barrier = threading.Barrier(2)
+        technical = TechnicalEvaluation(
+            score=4,
+            missed_points=[],
+            ideal_answer="404 means not found.",
+        )
+        hr = HREvaluation(
+            structure_score=4,
+            clarity_score=4,
+            confidence_score=4,
+            feedback="Clear.",
+        )
+
+        def eval_tech(*args: object) -> TechnicalEvaluation:
+            barrier.wait(timeout=5)
+            return technical
+
+        def eval_hr(*args: object) -> HREvaluation:
+            barrier.wait(timeout=5)
+            return hr
+
+        with (
+            patch.object(orchestrator, "evaluate_answer", side_effect=eval_tech),
+            patch.object(orchestrator, "evaluate_communication", side_effect=eval_hr),
+            patch.object(
+                orchestrator,
+                "ask_question",
+                return_value=InterviewQuestion(
+                    question="How would you test it?",
+                    topic="Testing and code quality",
+                ),
+            ),
+        ):
+            result = asyncio.run(
+                orchestrator.process_answer_async(
+                    state,
+                    "What does HTTP 404 mean?",
+                    "Resource was not found.",
+                    rubric,
+                )
+            )
+
+        self.assertEqual(result.next_question, "How would you test it?")
+        self.assertFalse(result.report_ready)
+        self.assertEqual(state.question_count, 1)
 
 
 if __name__ == "__main__":

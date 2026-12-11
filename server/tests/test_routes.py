@@ -1,4 +1,5 @@
 import copy
+import json
 import os
 import threading
 import unittest
@@ -15,7 +16,7 @@ from server.auth import get_users_collection
 from server.main import app
 from server.rate_limit import reset_rate_limiters
 from server.routes import get_sessions_collection
-from server.orchestrator import OrchestrationResult
+from server.orchestrator import OrchestrationResult, TurnEvaluationRouting
 from server.agents.coach import CoachReport
 from server.agents.hr_agent import HREvaluation
 from server.agents.interviewer import InterviewQuestion
@@ -951,6 +952,126 @@ class SessionRoutesTests(unittest.TestCase):
         self.assertEqual(second_call.status_code, 201)
         self.assertEqual(third_call.status_code, 429)
         self.assertIn("retry-after", third_call.headers)
+
+    def test_submit_answer_stream_emits_evaluation_deltas_and_persists(self) -> None:
+        with patch(
+            "server.routes.ask_question",
+            return_value=InterviewQuestion(
+                question="What is an API?",
+                topic="API and HTTP fundamentals",
+            ),
+        ):
+            created = self.client.post("/api/sessions", json={"role": "backend intern"})
+        self.assertEqual(created.status_code, 201)
+        session_id = created.json()["id"]
+
+        async def fake_evaluate_turn_async(
+            state: object,
+            question: str,
+            answer: str,
+            rubric: object,
+        ) -> TurnEvaluationRouting:
+            state.transcript.append(TranscriptMessage(role="candidate", content=answer))
+            state.question_count += 1
+            return TurnEvaluationRouting(
+                technical_evaluation=TechnicalEvaluation(
+                    score=4,
+                    missed_points=[],
+                    ideal_answer="An API defines a contract.",
+                ),
+                hr_evaluation=HREvaluation(
+                    structure_score=4,
+                    clarity_score=4,
+                    confidence_score=4,
+                    feedback="Well explained.",
+                ),
+                report_ready=False,
+                follow_up=False,
+                difficulty_raised=False,
+            )
+
+        async def fake_ask_question_stream(
+            state: object,
+            rubric: object,
+            *,
+            follow_up: bool = False,
+        ):
+            yield ("delta", "How would ")
+            yield ("delta", "you test it?")
+            yield (
+                "result",
+                InterviewQuestion(
+                    question="How would you test it?",
+                    topic="Testing and code quality",
+                ),
+            )
+
+        with (
+            patch("server.routes.evaluate_turn_async", side_effect=fake_evaluate_turn_async),
+            patch("server.routes.ask_question_stream", side_effect=fake_ask_question_stream),
+        ):
+            stream_response = self.client.post(
+                f"/api/sessions/{session_id}/answer/stream",
+                json={"answer": "An API connects software systems."},
+            )
+
+        self.assertEqual(stream_response.status_code, 200)
+        self.assertTrue(
+            stream_response.headers["content-type"].startswith("text/event-stream")
+        )
+
+        parsed_events: list[tuple[str, dict[str, object]]] = []
+        for block in stream_response.text.strip().split("\n\n"):
+            event_name = ""
+            data_str = ""
+            for line in block.splitlines():
+                if line.startswith("event:"):
+                    event_name = line.split(":", 1)[1].strip()
+                elif line.startswith("data:"):
+                    data_str = line.split(":", 1)[1].strip()
+            if event_name and data_str:
+                parsed_events.append((event_name, json.loads(data_str)))
+
+        self.assertEqual(
+            [name for name, _ in parsed_events],
+            ["evaluation", "question_delta", "question_delta", "done"],
+        )
+        self.assertEqual(parsed_events[1][1]["delta"], "How would ")
+        self.assertEqual(parsed_events[2][1]["delta"], "you test it?")
+        done_payload = parsed_events[3][1]
+        self.assertEqual(done_payload["next_question"], "How would you test it?")
+        self.assertFalse(done_payload["report_ready"])
+
+        stored = self.collection.documents[session_id]
+        self.assertEqual(stored["version"], 2)
+        self.assertIsNone(stored["processing_token"])
+        self.assertEqual(stored["question_count"], 1)
+        self.assertEqual(len(stored["evaluations"]), 1)
+
+    def test_submit_answer_stream_releases_lock_on_stream_error(self) -> None:
+        with patch(
+            "server.routes.ask_question",
+            return_value=InterviewQuestion(
+                question="What is an API?",
+                topic="API and HTTP fundamentals",
+            ),
+        ):
+            created = self.client.post("/api/sessions", json={"role": "backend intern"})
+        session_id = created.json()["id"]
+
+        async def failing_eval(*args: object, **kwargs: object) -> TurnEvaluationRouting:
+            raise LLMServiceError("Stream failed mid-flight")
+
+        with patch("server.routes.evaluate_turn_async", side_effect=failing_eval):
+            stream_response = self.client.post(
+                f"/api/sessions/{session_id}/answer/stream",
+                json={"answer": "An API connects software systems."},
+            )
+
+        self.assertEqual(stream_response.status_code, 200)
+        self.assertIn("event: error", stream_response.text)
+        self.assertIsNone(self.collection.documents[session_id]["processing_token"])
+        self.assertEqual(self.collection.documents[session_id]["version"], 1)
 
 
 if __name__ == "__main__":
