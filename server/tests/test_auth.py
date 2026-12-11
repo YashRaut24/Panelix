@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from server import auth, db
+from server.rate_limit import reset_rate_limiters
 from server.auth import (
     AUTH_COOKIE_NAME,
     create_access_token,
@@ -66,6 +67,7 @@ class AuthUnitTests(unittest.TestCase):
 
 class AuthRoutesTests(unittest.TestCase):
     def setUp(self) -> None:
+        reset_rate_limiters()
         self.users = FakeUsersCollection()
         app.dependency_overrides[get_users_collection] = lambda: self.users
         self.client = TestClient(app)
@@ -73,6 +75,7 @@ class AuthRoutesTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.client.close()
         app.dependency_overrides.clear()
+        reset_rate_limiters()
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -135,6 +138,29 @@ class AuthRoutesTests(unittest.TestCase):
                 )
                 self.assertEqual(me_via_bearer.status_code, 200)
                 self.assertEqual(me_via_bearer.json()["id"], data["user"]["id"])
+
+    def test_auth_endpoints_enforce_rate_limit(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"AUTH_RATE_LIMIT_MAX_REQUESTS": "2", "AUTH_RATE_LIMIT_WINDOW_SECONDS": "60"},
+            clear=False,
+        ):
+            first = self.client.post(
+                "/api/auth/login",
+                json={"email": "nobody@example.com", "password": "password123"},
+            )
+            second = self.client.post(
+                "/api/auth/login",
+                json={"email": "nobody@example.com", "password": "password123"},
+            )
+            third = self.client.post(
+                "/api/auth/login",
+                json={"email": "nobody@example.com", "password": "password123"},
+            )
+        self.assertEqual(first.status_code, 401)
+        self.assertEqual(second.status_code, 401)
+        self.assertEqual(third.status_code, 429)
+        self.assertIn("retry-after", third.headers)
 
 
 if __name__ == "__main__":

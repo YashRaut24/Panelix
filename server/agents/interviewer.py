@@ -3,7 +3,11 @@ from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
-from ..llm import generate_response
+from ..llm import (
+    compact_notes,
+    compact_transcript_for_interviewer,
+    generate_response,
+)
 from ..schemas import Rubric, SharedState
 
 
@@ -89,7 +93,10 @@ def ask_question(
         for criterion in rubric.criteria
         if criterion.name not in state.asked_topics
     ]
-    context = {
+    compacted_transcript, omitted_messages = compact_transcript_for_interviewer(
+        state.transcript
+    )
+    context: dict[str, object] = {
         "role": state.role,
         "focus": state.focus,
         "difficulty": state.difficulty,
@@ -98,11 +105,11 @@ def ask_question(
         "rubric": rubric.model_dump(),
         "asked_topics": state.asked_topics,
         "remaining_topics": remaining_topics,
-        "notes": state.notes,
-        "transcript": [
-            message.model_dump() for message in state.transcript
-        ],
+        "notes": compact_notes(state.notes, max_chars=4000),
+        "transcript": compacted_transcript,
     }
+    if omitted_messages > 0:
+        context["omitted_earlier_messages"] = omitted_messages
 
     def validate_response(payload: dict[str, object]) -> InterviewQuestion:
         return _validate_interview_question(

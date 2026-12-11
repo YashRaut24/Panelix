@@ -10,7 +10,7 @@ from pydantic import (
     model_validator,
 )
 
-from ..llm import generate_response
+from ..llm import compact_notes, compact_transcript_for_coach, generate_response
 from ..schemas import Rubric, SharedState
 
 def _strip_text(value: object) -> object:
@@ -183,11 +183,9 @@ def generate_coach_report(
         "difficulty": state.difficulty,
         "question_count": state.question_count,
         "asked_topics": state.asked_topics,
-        "notes": state.notes,
+        "notes": compact_notes(state.notes, max_chars=8000),
         "score_scale": {"min_score": min_score, "max_score": max_score},
-        "transcript": [
-            message.model_dump() for message in state.transcript
-        ],
+        "transcript": compact_transcript_for_coach(state.transcript),
     }
     response = generate_response(
         _build_coach_prompt(min_score, max_score),

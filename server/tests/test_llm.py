@@ -8,7 +8,14 @@ from openai import APITimeoutError
 from pydantic import BaseModel, ConfigDict, Field
 
 from server import llm
-from server.llm import LLMConfigurationError, LLMServiceError
+from server.llm import (
+    LLMConfigurationError,
+    LLMServiceError,
+    compact_notes,
+    compact_transcript_for_coach,
+    compact_transcript_for_interviewer,
+)
+from server.schemas import TranscriptMessage
 
 
 class SampleOutput(BaseModel):
@@ -110,6 +117,45 @@ class GenerateResponseTests(unittest.TestCase):
         with patch.dict(os.environ, {"OPENAI_API_KEY": ""}, clear=False):
             with self.assertRaises(LLMConfigurationError):
                 llm._get_client()
+
+    def test_compacts_long_interviewer_and_coach_contexts(self) -> None:
+        long_notes = "\n".join(f"Turn {index} evaluation note detail" for index in range(300))
+        compacted_notes = compact_notes(long_notes, max_chars=500)
+        self.assertLessEqual(len(compacted_notes), 500)
+        self.assertIn("Earlier evaluation notes omitted", compacted_notes)
+        self.assertIn("Turn 299", compacted_notes)
+
+        long_transcript = [
+            TranscriptMessage(
+                role="interviewer" if index % 2 == 0 else "candidate",
+                content=("Q: " if index % 2 == 0 else "A: ") + ("x" * 1500),
+            )
+            for index in range(20)
+        ]
+        interviewer_msgs, omitted = compact_transcript_for_interviewer(
+            long_transcript,
+            max_messages=6,
+            max_total_chars=3000,
+            max_message_chars=600,
+        )
+        self.assertGreater(omitted, 0)
+        self.assertLessEqual(len(interviewer_msgs), 6)
+        self.assertLessEqual(
+            sum(len(str(item["content"])) for item in interviewer_msgs),
+            3000,
+        )
+
+        coach_msgs = compact_transcript_for_coach(
+            long_transcript,
+            max_total_chars=4000,
+            max_question_chars=150,
+            max_answer_chars=400,
+        )
+        self.assertEqual(len(coach_msgs), 20)
+        self.assertLessEqual(
+            sum(len(str(item["content"])) for item in coach_msgs),
+            4000,
+        )
 
 
 if __name__ == "__main__":

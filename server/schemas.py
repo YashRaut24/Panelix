@@ -81,14 +81,14 @@ class TranscriptMessage(BaseModel):
 
 
 class SharedState(BaseModel):
-    role: str = Field(min_length=1)
-    focus: str = "Balanced interview"
+    role: str = Field(min_length=1, max_length=120)
+    focus: str = Field(default="Balanced interview", min_length=1, max_length=120)
     transcript: list[TranscriptMessage] = Field(default_factory=list)
     asked_topics: list[str] = Field(default_factory=list)
     notes: str = ""
     difficulty: Difficulty = "medium"
     question_count: int = Field(default=0, ge=0)
-    max_questions: int = Field(default=10, ge=1)
+    max_questions: int = Field(default=10, ge=1, le=50)
 
 
 class Session(SharedState):

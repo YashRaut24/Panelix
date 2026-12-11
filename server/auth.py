@@ -21,6 +21,7 @@ from pymongo.collection import Collection
 from pymongo.errors import DuplicateKeyError
 
 from . import db
+from .rate_limit import enforce_auth_rate_limit
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
@@ -295,6 +296,7 @@ CurrentUser = Annotated[UserPublic, Depends(get_current_user)]
     "/register",
     response_model=AuthResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(enforce_auth_rate_limit)],
 )
 def register(
     request: RegisterRequest,
@@ -336,7 +338,11 @@ def register(
     return AuthResponse(user=user, access_token=token)
 
 
-@auth_router.post("/login", response_model=AuthResponse)
+@auth_router.post(
+    "/login",
+    response_model=AuthResponse,
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
 def login(
     request: LoginRequest,
     response: Response,

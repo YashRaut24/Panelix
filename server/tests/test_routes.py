@@ -1,4 +1,5 @@
 import copy
+import os
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from pymongo import ReturnDocument
 from server import db
 from server.auth import get_users_collection
 from server.main import app
+from server.rate_limit import reset_rate_limiters
 from server.routes import get_sessions_collection
 from server.orchestrator import OrchestrationResult
 from server.agents.coach import CoachReport
@@ -178,6 +180,7 @@ def make_report() -> CoachReport:
 
 class SessionRoutesTests(unittest.TestCase):
     def setUp(self) -> None:
+        reset_rate_limiters()
         self.collection = FakeSessionsCollection()
         self.users = FakeSessionsCollection()
         app.dependency_overrides[get_sessions_collection] = lambda: self.collection
@@ -198,6 +201,7 @@ class SessionRoutesTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.client.close()
         app.dependency_overrides.clear()
+        reset_rate_limiters()
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -891,6 +895,62 @@ class SessionRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIsNone(self.collection.documents[session_id]["processing_token"])
         self.assertEqual(self.collection.documents[session_id]["version"], 2)
+
+    def test_enforces_input_size_bounds_and_llm_rate_limits(self) -> None:
+        too_long_role = self.client.post(
+            "/api/sessions",
+            json={"role": "r" * 121},
+        )
+        self.assertEqual(too_long_role.status_code, 422)
+
+        too_many_questions = self.client.post(
+            "/api/sessions",
+            json={"role": "backend intern", "max_questions": 51},
+        )
+        self.assertEqual(too_many_questions.status_code, 422)
+
+        with patch(
+            "server.routes.ask_question",
+            return_value=InterviewQuestion(
+                question="What is an API?",
+                topic="API and HTTP fundamentals",
+            ),
+        ):
+            created = self.client.post(
+                "/api/sessions",
+                json={"role": "backend intern"},
+            )
+            self.assertEqual(created.status_code, 201)
+            session_id = created.json()["id"]
+
+            too_long_answer = self.client.post(
+                f"/api/sessions/{session_id}/answer",
+                json={"answer": "a" * 4001},
+            )
+            self.assertEqual(too_long_answer.status_code, 422)
+
+            reset_rate_limiters()
+            with patch.dict(
+                os.environ,
+                {"LLM_RATE_LIMIT_MAX_REQUESTS": "2", "LLM_RATE_LIMIT_WINDOW_SECONDS": "60"},
+                clear=False,
+            ):
+                first_call = self.client.post(
+                    "/api/sessions",
+                    json={"role": "backend intern"},
+                )
+                second_call = self.client.post(
+                    "/api/sessions",
+                    json={"role": "backend intern"},
+                )
+                third_call = self.client.post(
+                    "/api/sessions",
+                    json={"role": "backend intern"},
+                )
+        self.assertEqual(first_call.status_code, 201)
+        self.assertEqual(second_call.status_code, 201)
+        self.assertEqual(third_call.status_code, 429)
+        self.assertIn("retry-after", third_call.headers)
 
 
 if __name__ == "__main__":

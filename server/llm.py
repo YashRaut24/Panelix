@@ -208,3 +208,107 @@ def generate_response(
             ) from error
 
     raise LLMServiceError(f"LLM call failed: {last_error}")
+
+
+def _truncate_text(text: str, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    suffix = "... [truncated]"
+    if max_chars <= len(suffix):
+        return text[:max_chars]
+    return f"{text[: max_chars - len(suffix)].rstrip()}{suffix}"
+
+
+def compact_notes(notes: str, *, max_chars: int) -> str:
+    if len(notes) <= max_chars:
+        return notes
+
+    marker = "[Earlier evaluation notes omitted]\n"
+    budget = max(0, max_chars - len(marker))
+    lines = notes.splitlines()
+    kept_reversed: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        addition = len(line) + (1 if kept_reversed else 0)
+        if used + addition > budget:
+            break
+        kept_reversed.append(line)
+        used += addition
+
+    if not kept_reversed:
+        return f"{marker}{_truncate_text(notes[-budget:], budget)}"
+    return f"{marker}" + "\n".join(reversed(kept_reversed))
+
+
+def compact_transcript_for_interviewer(
+    transcript: Sequence[object],
+    *,
+    max_messages: int = 8,
+    max_total_chars: int = 8000,
+    max_message_chars: int = 1200,
+) -> tuple[list[dict[str, object]], int]:
+    serialized = [
+        message.model_dump() if hasattr(message, "model_dump") else dict(message)  # type: ignore[arg-type]
+        for message in transcript
+    ]
+    total_chars = sum(len(str(item.get("content", ""))) for item in serialized)
+    if (
+        len(serialized) <= max_messages
+        and total_chars <= max_total_chars
+        and all(len(str(item.get("content", ""))) <= max_message_chars for item in serialized)
+    ):
+        return serialized, 0
+
+    recent = serialized[-max_messages:]
+    omitted = len(serialized) - len(recent)
+    bounded = [
+        {
+            **item,
+            "content": _truncate_text(str(item.get("content", "")), max_message_chars),
+        }
+        for item in recent
+    ]
+    running_chars = sum(len(str(item["content"])) for item in bounded)
+    while len(bounded) > 2 and running_chars > max_total_chars:
+        removed = bounded.pop(0)
+        running_chars -= len(str(removed["content"]))
+        omitted += 1
+    return bounded, omitted
+
+
+def compact_transcript_for_coach(
+    transcript: Sequence[object],
+    *,
+    max_total_chars: int = 16000,
+    max_question_chars: int = 400,
+    max_answer_chars: int = 1200,
+) -> list[dict[str, object]]:
+    serialized = [
+        message.model_dump() if hasattr(message, "model_dump") else dict(message)  # type: ignore[arg-type]
+        for message in transcript
+    ]
+    total_chars = sum(len(str(item.get("content", ""))) for item in serialized)
+    if total_chars <= max_total_chars:
+        return serialized
+
+    questions = [
+        _truncate_text(str(item.get("content", "")), max_question_chars)
+        for item in serialized
+        if item.get("role") != "candidate"
+    ]
+    question_budget_used = sum(len(q) for q in questions)
+    candidate_count = sum(1 for item in serialized if item.get("role") == "candidate")
+    remaining_budget = max(candidate_count * 120, max_total_chars - question_budget_used)
+    per_answer_budget = min(
+        max_answer_chars,
+        max(120, remaining_budget // max(1, candidate_count)),
+    )
+
+    compacted: list[dict[str, object]] = []
+    for item in serialized:
+        content = str(item.get("content", ""))
+        limit = per_answer_budget if item.get("role") == "candidate" else max_question_chars
+        compacted.append({**item, "content": _truncate_text(content, limit)})
+    return compacted

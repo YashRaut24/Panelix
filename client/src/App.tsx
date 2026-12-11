@@ -224,6 +224,7 @@ function computeSubScores(
 }
 
 const HISTORY_PAGE_SIZE = 20
+const MAX_ANSWER_LENGTH = 4000
 
 function getSessionIdFromUrl(): string | null {
   return new URLSearchParams(window.location.search).get('session')
@@ -1400,12 +1401,16 @@ function App() {
                     }}
                     placeholder="Take a moment to think, then write your answer…"
                     rows={3}
+                    maxLength={MAX_ANSWER_LENGTH}
                     autoFocus
                     disabled={loading || reportLoading || !currentInterviewerMessage}
                     required
                   />
                   <div className="answer-form-footer">
-                    <span>Enter to send · Shift + Enter for a new line</span>
+                    <span>
+                      Enter to send · Shift + Enter for a new line
+                      {answer.length >= 3000 ? ` · ${answer.length}/${MAX_ANSWER_LENGTH} chars` : ''}
+                    </span>
                     <div className="answer-form-actions">
                       {answeredCount >= 1 ? (
                         <button

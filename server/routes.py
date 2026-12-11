@@ -19,6 +19,7 @@ from .agents.technical_evaluator import TechnicalEvaluation
 from .auth import CurrentUser
 from .llm import LLMConfigurationError, LLMServiceError
 from .orchestrator import OrchestrationResult, process_answer
+from .rate_limit import llm_rate_limiter
 from .schemas import (
     Difficulty,
     Rubric,
@@ -32,6 +33,10 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 SESSION_LOCK_TTL_SECONDS = 120
+MAX_ROLE_LENGTH = 120
+MAX_FOCUS_LENGTH = 120
+MAX_QUESTIONS_LIMIT = 50
+MAX_ANSWER_LENGTH = 4000
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 rubrics_router = APIRouter(prefix="/api/rubrics", tags=["rubrics"])
@@ -41,17 +46,21 @@ RUBRICS_DIR = Path(__file__).resolve().parent / "rubrics"
 class CreateSessionRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    role: str = Field(min_length=1)
+    role: str = Field(min_length=1, max_length=MAX_ROLE_LENGTH)
     difficulty: Difficulty = "medium"
-    max_questions: int = Field(default=10, ge=1)
+    max_questions: int = Field(default=10, ge=1, le=MAX_QUESTIONS_LIMIT)
     rubric_name: str = "backend_intern"
-    focus: str = "Balanced interview"
+    focus: str = Field(
+        default="Balanced interview",
+        min_length=1,
+        max_length=MAX_FOCUS_LENGTH,
+    )
 
 
 class SubmitAnswerRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    answer: str = Field(min_length=1)
+    answer: str = Field(min_length=1, max_length=MAX_ANSWER_LENGTH)
 
 
 class SessionAnswerResponse(BaseModel):
@@ -222,6 +231,19 @@ def _release_session_lock(
     )
 
 
+def enforce_llm_rate_limit(current_user: CurrentUser) -> None:
+    allowed, retry_after = llm_rate_limiter.check(f"user:{current_user.id}")
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"Too many AI requests. "
+                f"Please wait {retry_after} seconds and try again."
+            ),
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 def _persist_state(
     collection: Collection[dict[str, Any]],
     session: Session,
@@ -290,6 +312,7 @@ def create_session(
     request: CreateSessionRequest,
     collection: SessionsCollection,
     current_user: CurrentUser,
+    _: Annotated[None, Depends(enforce_llm_rate_limit)],
 ) -> Session:
     rubric = _load_rubric(request.rubric_name)
     valid_focuses = {"Balanced interview"} | {
@@ -339,6 +362,7 @@ def submit_answer(
     request: SubmitAnswerRequest,
     collection: SessionsCollection,
     current_user: CurrentUser,
+    _: Annotated[None, Depends(enforce_llm_rate_limit)],
 ) -> SessionAnswerResponse:
     document, lock_token = _acquire_session_lock(
         collection,
@@ -399,6 +423,7 @@ def finish_session(
     session_id: UUID,
     collection: SessionsCollection,
     current_user: CurrentUser,
+    _: Annotated[None, Depends(enforce_llm_rate_limit)],
 ) -> SessionFinishResponse:
     existing = _find_owned_session_document(collection, session_id, current_user.id)
     if existing.get("report") is not None:
