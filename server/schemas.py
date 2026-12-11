@@ -94,6 +94,7 @@ class SharedState(BaseModel):
 class Session(SharedState):
     id: UUID = Field(default_factory=uuid4)
     user_id: UUID
+    version: int = Field(default=1, ge=1)
     min_score: int = Field(default=1, ge=1)
     max_score: int = Field(default=5, ge=2)
     evaluations: list[TurnEvaluation] = Field(default_factory=list)

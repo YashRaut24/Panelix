@@ -1,14 +1,14 @@
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any, Callable, TypeVar
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from openai import OpenAIError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from pymongo import DESCENDING
+from pymongo import DESCENDING, ReturnDocument
 from pymongo.collection import Collection
 
 from . import db
@@ -30,6 +30,8 @@ from .schemas import (
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+
+SESSION_LOCK_TTL_SECONDS = 120
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 rubrics_router = APIRouter(prefix="/api/rubrics", tags=["rubrics"])
@@ -154,21 +156,106 @@ def _find_owned_session_document(
     return document
 
 
+def _acquire_session_lock(
+    collection: Collection[dict[str, Any]],
+    session_id: UUID,
+    user_id: UUID,
+) -> tuple[dict[str, Any], str]:
+    now = datetime.now(timezone.utc)
+    lock_token = str(uuid4())
+    expires_at = (now + timedelta(seconds=SESSION_LOCK_TTL_SECONDS)).isoformat()
+    document = collection.find_one_and_update(
+        {
+            "_id": str(session_id),
+            "user_id": str(user_id),
+            "finished": False,
+            "$or": [
+                {"processing_token": None},
+                {"processing_token": {"$exists": False}},
+                {"processing_expires_at": {"$lte": now.isoformat()}},
+            ],
+        },
+        {
+            "$set": {
+                "processing_token": lock_token,
+                "processing_expires_at": expires_at,
+            }
+        },
+        return_document=ReturnDocument.AFTER,
+    )
+    if document is not None:
+        return document, lock_token
+
+    existing = _find_owned_session_document(collection, session_id, user_id)
+    if existing.get("finished"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Session is already finished",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=(
+            "Another request is already processing this session. "
+            "Please wait and try again."
+        ),
+    )
+
+
+def _release_session_lock(
+    collection: Collection[dict[str, Any]],
+    session_id: UUID,
+    user_id: UUID,
+    lock_token: str,
+) -> None:
+    collection.update_one(
+        {
+            "_id": str(session_id),
+            "user_id": str(user_id),
+            "processing_token": lock_token,
+        },
+        {
+            "$set": {
+                "processing_token": None,
+                "processing_expires_at": None,
+            }
+        },
+    )
+
+
 def _persist_state(
     collection: Collection[dict[str, Any]],
     session: Session,
+    *,
+    expected_version: int,
+    lock_token: str,
     **updates: Any,
 ) -> None:
+    session.version = expected_version + 1
     values = session.model_dump(mode="json")
     values.update(updates)
+    values["processing_token"] = None
+    values["processing_expires_at"] = None
     result = collection.update_one(
-        {"_id": str(session.id), "user_id": str(session.user_id)},
+        {
+            "_id": str(session.id),
+            "user_id": str(session.user_id),
+            "version": expected_version,
+            "processing_token": lock_token,
+        },
         {"$set": values},
     )
     if result.matched_count != 1:
+        existing = collection.find_one(
+            {"_id": str(session.id), "user_id": str(session.user_id)}
+        )
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Session not found",
+            )
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Session not found",
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Session state changed concurrently. Please refresh and try again.",
         )
 
 
@@ -235,6 +322,8 @@ def create_session(
             "rubric_name": request.rubric_name,
             "finished": False,
             "report": None,
+            "processing_token": None,
+            "processing_expires_at": None,
         }
     )
     collection.insert_one(document)
@@ -251,42 +340,55 @@ def submit_answer(
     collection: SessionsCollection,
     current_user: CurrentUser,
 ) -> SessionAnswerResponse:
-    document = _find_owned_session_document(collection, session_id, current_user.id)
-    if document.get("finished"):
-        raise HTTPException(status_code=409, detail="Session is already finished")
-
-    session = _load_session(document)
-    rubric = _load_rubric(document["rubric_name"])
-    if not session.transcript or session.transcript[-1].role != "interviewer":
-        raise HTTPException(
-            status_code=409,
-            detail="Session has no unanswered interviewer question",
+    document, lock_token = _acquire_session_lock(
+        collection,
+        session_id,
+        current_user.id,
+    )
+    committed = False
+    try:
+        session = _load_session(document)
+        expected_version = session.version
+        rubric = _load_rubric(document["rubric_name"])
+        if not session.transcript or session.transcript[-1].role != "interviewer":
+            raise HTTPException(
+                status_code=409,
+                detail="Session has no unanswered interviewer question",
+            )
+        result: OrchestrationResult = _run_llm_step(
+            process_answer,
+            session,
+            session.transcript[-1].content,
+            request.answer,
+            rubric,
         )
-    result: OrchestrationResult = _run_llm_step(
-        process_answer,
-        session,
-        session.transcript[-1].content,
-        request.answer,
-        rubric,
-    )
-    turn_evaluation = TurnEvaluation(
-        technical_evaluation=result.technical_evaluation,
-        hr_evaluation=result.hr_evaluation,
-        follow_up=result.follow_up,
-        difficulty_raised=result.difficulty_raised,
-    )
-    session.evaluations.append(turn_evaluation)
-    session.updated_at = datetime.now(timezone.utc)
-    _persist_state(collection, session)
-    return SessionAnswerResponse(
-        id=session.id,
-        technical_evaluation=result.technical_evaluation,
-        hr_evaluation=result.hr_evaluation,
-        next_question=result.next_question,
-        report_ready=result.report_ready,
-        follow_up=result.follow_up,
-        difficulty_raised=result.difficulty_raised,
-    )
+        turn_evaluation = TurnEvaluation(
+            technical_evaluation=result.technical_evaluation,
+            hr_evaluation=result.hr_evaluation,
+            follow_up=result.follow_up,
+            difficulty_raised=result.difficulty_raised,
+        )
+        session.evaluations.append(turn_evaluation)
+        session.updated_at = datetime.now(timezone.utc)
+        _persist_state(
+            collection,
+            session,
+            expected_version=expected_version,
+            lock_token=lock_token,
+        )
+        committed = True
+        return SessionAnswerResponse(
+            id=session.id,
+            technical_evaluation=result.technical_evaluation,
+            hr_evaluation=result.hr_evaluation,
+            next_question=result.next_question,
+            report_ready=result.report_ready,
+            follow_up=result.follow_up,
+            difficulty_raised=result.difficulty_raised,
+        )
+    finally:
+        if not committed:
+            _release_session_lock(collection, session_id, current_user.id, lock_token)
 
 
 @router.post(
@@ -298,32 +400,74 @@ def finish_session(
     collection: SessionsCollection,
     current_user: CurrentUser,
 ) -> SessionFinishResponse:
-    document = _find_owned_session_document(collection, session_id, current_user.id)
-    session = _load_session(document)
-    score_context = {"min_score": session.min_score, "max_score": session.max_score}
-    if document.get("report") is not None:
+    existing = _find_owned_session_document(collection, session_id, current_user.id)
+    if existing.get("report") is not None:
+        existing_session = _load_session(existing)
         return SessionFinishResponse(
             id=session_id,
-            report=CoachReport.model_validate(document["report"], context=score_context),
+            report=CoachReport.model_validate(
+                existing["report"],
+                context={
+                    "min_score": existing_session.min_score,
+                    "max_score": existing_session.max_score,
+                },
+            ),
         )
 
-    if session.question_count == 0:
-        raise HTTPException(
-            status_code=409,
-            detail="Session must contain at least one answered question",
+    try:
+        document, lock_token = _acquire_session_lock(
+            collection,
+            session_id,
+            current_user.id,
         )
-    rubric = _load_rubric(document["rubric_name"])
-    report = _run_llm_step(generate_coach_report, session, rubric)
-    now = datetime.now(timezone.utc)
-    session.completed_at = now
-    session.updated_at = now
-    _persist_state(
-        collection,
-        session,
-        finished=True,
-        report=report.model_dump(mode="json"),
-    )
-    return SessionFinishResponse(id=session.id, report=report)
+    except HTTPException as error:
+        if error.status_code == status.HTTP_409_CONFLICT:
+            refreshed = _find_owned_session_document(
+                collection,
+                session_id,
+                current_user.id,
+            )
+            if refreshed.get("report") is not None:
+                refreshed_session = _load_session(refreshed)
+                return SessionFinishResponse(
+                    id=session_id,
+                    report=CoachReport.model_validate(
+                        refreshed["report"],
+                        context={
+                            "min_score": refreshed_session.min_score,
+                            "max_score": refreshed_session.max_score,
+                        },
+                    ),
+                )
+        raise
+
+    committed = False
+    try:
+        session = _load_session(document)
+        expected_version = session.version
+        if session.question_count == 0:
+            raise HTTPException(
+                status_code=409,
+                detail="Session must contain at least one answered question",
+            )
+        rubric = _load_rubric(document["rubric_name"])
+        report = _run_llm_step(generate_coach_report, session, rubric)
+        now = datetime.now(timezone.utc)
+        session.completed_at = now
+        session.updated_at = now
+        _persist_state(
+            collection,
+            session,
+            expected_version=expected_version,
+            lock_token=lock_token,
+            finished=True,
+            report=report.model_dump(mode="json"),
+        )
+        committed = True
+        return SessionFinishResponse(id=session.id, report=report)
+    finally:
+        if not committed:
+            _release_session_lock(collection, session_id, current_user.id, lock_token)
 
 
 @router.get("/{session_id}", response_model=SessionDetail)

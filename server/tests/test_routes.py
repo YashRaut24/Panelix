@@ -1,9 +1,13 @@
 import copy
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from uuid import UUID
 
 from fastapi.testclient import TestClient
+from pymongo import ReturnDocument
 
 from server import db
 from server.auth import get_users_collection
@@ -52,54 +56,102 @@ class FakeCursor:
         return iter(self._documents)
 
 
+def _matches_condition(value: object, condition: object, present: bool) -> bool:
+    if isinstance(condition, dict):
+        for op, expected in condition.items():
+            if op == "$exists":
+                if present != bool(expected):
+                    return False
+            elif op == "$lte":
+                if not present or value is None or str(value) > str(expected):
+                    return False
+            else:
+                raise ValueError(f"Unsupported query operator: {op}")
+        return True
+    return value == condition
+
+
+def _matches_query(document: dict[str, object], query: dict[str, object]) -> bool:
+    for key, expected in query.items():
+        if key == "$or":
+            if not any(_matches_query(document, branch) for branch in expected):  # type: ignore[arg-type]
+                return False
+        else:
+            present = key in document
+            if not _matches_condition(document.get(key), expected, present):
+                return False
+    return True
+
+
 class FakeSessionsCollection:
     def __init__(self) -> None:
         self.documents: dict[str, dict[str, object]] = {}
+        self._lock = threading.Lock()
 
     def insert_one(self, document: dict[str, object]) -> None:
-        self.documents[str(document["_id"])] = copy.deepcopy(document)
+        with self._lock:
+            self.documents[str(document["_id"])] = copy.deepcopy(document)
 
     def find_one(self, query: dict[str, object]) -> dict[str, object] | None:
-        for document in self.documents.values():
-            if all(document.get(key) == value for key, value in query.items()):
-                return copy.deepcopy(document)
-        return None
+        with self._lock:
+            for document in self.documents.values():
+                if _matches_query(document, query):
+                    return copy.deepcopy(document)
+            return None
 
     def find(self, query: dict[str, object] | None = None) -> FakeCursor:
-        if not query:
-            matches = [copy.deepcopy(document) for document in self.documents.values()]
-        else:
-            matches = [
-                copy.deepcopy(document)
-                for document in self.documents.values()
-                if all(document.get(key) == value for key, value in query.items())
-            ]
-        return FakeCursor(matches)
+        with self._lock:
+            if not query:
+                matches = [copy.deepcopy(document) for document in self.documents.values()]
+            else:
+                matches = [
+                    copy.deepcopy(document)
+                    for document in self.documents.values()
+                    if _matches_query(document, query)
+                ]
+            return FakeCursor(matches)
 
     def count_documents(self, query: dict[str, object]) -> int:
-        return sum(
-            1
-            for document in self.documents.values()
-            if all(document.get(key) == value for key, value in query.items())
-        )
+        with self._lock:
+            return sum(
+                1
+                for document in self.documents.values()
+                if _matches_query(document, query)
+            )
+
+    def find_one_and_update(
+        self,
+        query: dict[str, object],
+        update: dict[str, dict[str, object]],
+        return_document: object = ReturnDocument.AFTER,
+    ) -> dict[str, object] | None:
+        with self._lock:
+            for document in self.documents.values():
+                if _matches_query(document, query):
+                    before = copy.deepcopy(document)
+                    document.update(copy.deepcopy(update["$set"]))
+                    return copy.deepcopy(document) if return_document == ReturnDocument.AFTER else before
+            return None
 
     def update_one(
         self,
         query: dict[str, object],
         update: dict[str, dict[str, object]],
     ) -> FakeUpdateResult:
-        for document in self.documents.values():
-            if all(document.get(key) == value for key, value in query.items()):
-                document.update(copy.deepcopy(update["$set"]))
-                return FakeUpdateResult(1)
-        return FakeUpdateResult(0)
+        with self._lock:
+            for document in self.documents.values():
+                if _matches_query(document, query):
+                    document.update(copy.deepcopy(update["$set"]))
+                    return FakeUpdateResult(1)
+            return FakeUpdateResult(0)
 
     def delete_one(self, query: dict[str, object]) -> FakeDeleteResult:
-        for key_id, document in list(self.documents.items()):
-            if all(document.get(key) == value for key, value in query.items()):
-                del self.documents[key_id]
-                return FakeDeleteResult(1)
-        return FakeDeleteResult(0)
+        with self._lock:
+            for key_id, document in list(self.documents.items()):
+                if _matches_query(document, query):
+                    del self.documents[key_id]
+                    return FakeDeleteResult(1)
+            return FakeDeleteResult(0)
 
 
 def make_report() -> CoachReport:
@@ -635,6 +687,210 @@ class SessionRoutesTests(unittest.TestCase):
             self.client.get("/api/sessions").headers["x-total-count"],
             "2",
         )
+
+    def test_concurrent_answers_prevent_double_billing_and_lost_updates(self) -> None:
+        with patch(
+            "server.routes.ask_question",
+            return_value=InterviewQuestion(
+                question="What is an API?",
+                topic="API and HTTP fundamentals",
+            ),
+        ):
+            created = self.client.post("/api/sessions", json={"role": "backend intern"})
+        self.assertEqual(created.status_code, 201)
+        session_id = created.json()["id"]
+
+        in_flight = threading.Event()
+        allow_finish = threading.Event()
+
+        def slow_process_answer(
+            state: object,
+            question: str,
+            answer: str,
+            rubric: object,
+        ) -> OrchestrationResult:
+            in_flight.set()
+            allow_finish.wait(timeout=5)
+            state.transcript.append(TranscriptMessage(role="candidate", content=answer))
+            state.question_count += 1
+            state.transcript.append(
+                TranscriptMessage(role="interviewer", content="Next question?")
+            )
+            return OrchestrationResult(
+                technical_evaluation=TechnicalEvaluation(
+                    score=4,
+                    missed_points=[],
+                    ideal_answer="Ideal answer.",
+                ),
+                hr_evaluation=HREvaluation(
+                    structure_score=4,
+                    clarity_score=4,
+                    confidence_score=4,
+                    feedback="Clear.",
+                ),
+                next_question="Next question?",
+                report_ready=False,
+                follow_up=False,
+                difficulty_raised=False,
+            )
+
+        with patch("server.routes.process_answer", side_effect=slow_process_answer) as mocked:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first_future = executor.submit(
+                    lambda: self.client.post(
+                        f"/api/sessions/{session_id}/answer",
+                        json={"answer": "First answer"},
+                    )
+                )
+                self.assertTrue(in_flight.wait(timeout=5))
+                with TestClient(app) as second_client:
+                    second_response = second_client.post(
+                        f"/api/sessions/{session_id}/answer",
+                        json={"answer": "Concurrent duplicate"},
+                        headers={"Authorization": f"Bearer {self.token}"},
+                    )
+                allow_finish.set()
+                first_response = first_future.result(timeout=5)
+
+        self.assertEqual(first_response.status_code, 200, first_response.text)
+        self.assertEqual(second_response.status_code, 409, second_response.text)
+        self.assertEqual(mocked.call_count, 1)
+
+        stored = self.collection.documents[session_id]
+        self.assertEqual(stored["version"], 2)
+        self.assertIsNone(stored["processing_token"])
+        self.assertEqual(stored["question_count"], 1)
+
+    def test_concurrent_finish_prevents_duplicate_coach_calls_and_releases_on_error(self) -> None:
+        with patch(
+            "server.routes.ask_question",
+            return_value=InterviewQuestion(
+                question="What is an API?",
+                topic="API and HTTP fundamentals",
+            ),
+        ):
+            created = self.client.post("/api/sessions", json={"role": "backend intern"})
+        session_id = created.json()["id"]
+
+        def fake_process_answer(
+            state: object,
+            question: str,
+            answer: str,
+            rubric: object,
+        ) -> OrchestrationResult:
+            state.transcript.append(TranscriptMessage(role="candidate", content=answer))
+            state.question_count += 1
+            return OrchestrationResult(
+                technical_evaluation=TechnicalEvaluation(
+                    score=4,
+                    missed_points=[],
+                    ideal_answer="Ideal.",
+                ),
+                hr_evaluation=HREvaluation(
+                    structure_score=4,
+                    clarity_score=4,
+                    confidence_score=4,
+                    feedback="Clear.",
+                ),
+                next_question=None,
+                report_ready=True,
+                follow_up=False,
+                difficulty_raised=False,
+            )
+
+        with patch("server.routes.process_answer", side_effect=fake_process_answer):
+            self.assertEqual(
+                self.client.post(
+                    f"/api/sessions/{session_id}/answer",
+                    json={"answer": "Answer 1"},
+                ).status_code,
+                200,
+            )
+
+        with patch(
+            "server.routes.generate_coach_report",
+            side_effect=LLMServiceError("Temporary upstream failure"),
+        ):
+            failed_finish = self.client.post(f"/api/sessions/{session_id}/finish")
+        self.assertEqual(failed_finish.status_code, 502)
+        self.assertIsNone(self.collection.documents[session_id]["processing_token"])
+
+        in_flight = threading.Event()
+        allow_finish = threading.Event()
+
+        def slow_coach(*args: object) -> CoachReport:
+            in_flight.set()
+            allow_finish.wait(timeout=5)
+            return make_report()
+
+        with patch("server.routes.generate_coach_report", side_effect=slow_coach) as coach_mock:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first_future = executor.submit(
+                    lambda: self.client.post(f"/api/sessions/{session_id}/finish")
+                )
+                self.assertTrue(in_flight.wait(timeout=5))
+                with TestClient(app) as second_client:
+                    second_response = second_client.post(
+                        f"/api/sessions/{session_id}/finish",
+                        headers={"Authorization": f"Bearer {self.token}"},
+                    )
+                allow_finish.set()
+                first_response = first_future.result(timeout=5)
+
+        self.assertEqual(first_response.status_code, 200, first_response.text)
+        self.assertEqual(second_response.status_code, 409, second_response.text)
+        self.assertEqual(coach_mock.call_count, 1)
+        self.assertEqual(self.collection.documents[session_id]["version"], 3)
+
+    def test_reclaims_expired_processing_lock(self) -> None:
+        with patch(
+            "server.routes.ask_question",
+            return_value=InterviewQuestion(
+                question="What is an API?",
+                topic="API and HTTP fundamentals",
+            ),
+        ):
+            created = self.client.post("/api/sessions", json={"role": "backend intern"})
+        session_id = created.json()["id"]
+
+        expired = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+        self.collection.documents[session_id]["processing_token"] = "stale-lock"
+        self.collection.documents[session_id]["processing_expires_at"] = expired
+
+        def fake_process_answer(
+            state: object,
+            question: str,
+            answer: str,
+            rubric: object,
+        ) -> OrchestrationResult:
+            state.transcript.append(TranscriptMessage(role="candidate", content=answer))
+            state.question_count += 1
+            return OrchestrationResult(
+                technical_evaluation=TechnicalEvaluation(
+                    score=4,
+                    missed_points=[],
+                    ideal_answer="Ideal.",
+                ),
+                hr_evaluation=HREvaluation(
+                    structure_score=4,
+                    clarity_score=4,
+                    confidence_score=4,
+                    feedback="Clear.",
+                ),
+                next_question=None,
+                report_ready=True,
+                follow_up=False,
+                difficulty_raised=False,
+            )
+
+        with patch("server.routes.process_answer", side_effect=fake_process_answer):
+            response = self.client.post(
+                f"/api/sessions/{session_id}/answer",
+                json={"answer": "Recovered after crash"},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIsNone(self.collection.documents[session_id]["processing_token"])
+        self.assertEqual(self.collection.documents[session_id]["version"], 2)
 
 
 if __name__ == "__main__":
