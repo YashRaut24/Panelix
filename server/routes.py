@@ -8,7 +8,14 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
-from openai import OpenAIError
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    OpenAIError,
+    PermissionDeniedError,
+    RateLimitError,
+)
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pymongo import DESCENDING, ReturnDocument
 from pymongo.collection import Collection
@@ -118,7 +125,7 @@ class RubricOption(BaseModel):
 
 
 def get_sessions_collection() -> Collection[dict[str, Any]]:
-    return db.db["sessions"]
+    return db.get_db()["sessions"]
 
 
 SessionsCollection = Annotated[
@@ -291,30 +298,37 @@ def _persist_state(
         )
 
 
-def _run_llm_step(action: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-    try:
-        return action(*args, **kwargs)
-    except LLMConfigurationError as error:
-        logger.error("LLM configuration error: %s", error)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="AI interviewer service is not configured.",
-        ) from error
-    except (
-        LLMServiceError,
-        OpenAIError,
-        ValidationError,
-        ValueError,
-        TypeError,
-    ) as error:
-        logger.exception("AI step failed: %s", error)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=(
-                "The AI interviewer could not generate a valid response. "
-                "Please try again."
-            ),
-        ) from error
+def map_llm_exception(error: Exception) -> tuple[int, str]:
+    root_error = error.__cause__ if isinstance(error, LLMServiceError) and error.__cause__ is not None else error
+    if isinstance(error, LLMConfigurationError):
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "AI interviewer service is not configured.",
+        )
+    if isinstance(root_error, (AuthenticationError, PermissionDeniedError)):
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "AI provider authentication failed.",
+        )
+    if isinstance(root_error, RateLimitError):
+        return (
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "AI provider rate limit exceeded. Please wait and try again.",
+        )
+    if isinstance(root_error, APITimeoutError):
+        return (
+            status.HTTP_504_GATEWAY_TIMEOUT,
+            "The AI interviewer timed out. Please try again.",
+        )
+    if isinstance(root_error, APIConnectionError):
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Could not reach the AI service. Please try again.",
+        )
+    return (
+        status.HTTP_502_BAD_GATEWAY,
+        "The AI interviewer could not generate a valid response. Please try again.",
+    )
 
 
 async def _run_llm_step_async(
@@ -324,27 +338,20 @@ async def _run_llm_step_async(
 ) -> T:
     try:
         return await action(*args, **kwargs)
-    except LLMConfigurationError as error:
-        logger.error("LLM configuration error: %s", error)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="AI interviewer service is not configured.",
-        ) from error
     except (
+        LLMConfigurationError,
         LLMServiceError,
         OpenAIError,
         ValidationError,
         ValueError,
         TypeError,
     ) as error:
-        logger.exception("AI step failed: %s", error)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=(
-                "The AI interviewer could not generate a valid response. "
-                "Please try again."
-            ),
-        ) from error
+        status_code, detail = map_llm_exception(error)
+        if status_code >= 500:
+            logger.exception("AI step failed: %s", error)
+        else:
+            logger.warning("AI step rejected (%d): %s", status_code, error)
+        raise HTTPException(status_code=status_code, detail=detail) from error
 
 
 def _format_sse(event: str, payload: dict[str, Any]) -> str:
@@ -618,28 +625,19 @@ async def submit_answer_stream(
                 difficulty_raised=result.difficulty_raised,
             )
             yield _format_sse("done", payload.model_dump(mode="json"))
-        except LLMConfigurationError as error:
-            logger.error("LLM configuration error during stream: %s", error)
-            yield _format_sse("error", {"detail": "AI interviewer service is not configured."})
         except HTTPException as error:
             yield _format_sse("error", {"detail": str(error.detail)})
         except (
+            LLMConfigurationError,
             LLMServiceError,
             OpenAIError,
             ValidationError,
             ValueError,
             TypeError,
         ) as error:
-            logger.exception("AI streaming step failed: %s", error)
-            yield _format_sse(
-                "error",
-                {
-                    "detail": (
-                        "The AI interviewer could not generate a valid response. "
-                        "Please try again."
-                    )
-                },
-            )
+            status_code, detail = map_llm_exception(error)
+            logger.exception("AI streaming step failed (%d): %s", status_code, error)
+            yield _format_sse("error", {"detail": detail})
         finally:
             if not committed:
                 await asyncio.shield(

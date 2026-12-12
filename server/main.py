@@ -1,17 +1,55 @@
+import asyncio
+import contextvars
+import logging
 import os
+import time
+from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from openai import OpenAIError
+from pymongo.errors import PyMongoError
 
+from . import db
 from .auth import auth_router
-from .routes import router as sessions_router, rubrics_router
+from .llm import LLMConfigurationError, LLMServiceError
+from .routes import map_llm_exception, router as sessions_router, rubrics_router
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+
+request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "request_id",
+    default="-",
+)
+
+
+class _RequestIdLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = request_id_var.get("-")
+        return True
+
+
+def _configure_logging() -> None:
+    root_logger = logging.getLogger()
+    if not root_logger.handlers:
+        logging.basicConfig(
+            level=os.getenv("LOG_LEVEL", "INFO").upper(),
+            format="%(asctime)s %(levelname)s [request_id=%(request_id)s] %(name)s: %(message)s",
+        )
+    request_filter = _RequestIdLogFilter()
+    for handler in root_logger.handlers:
+        if not any(isinstance(f, _RequestIdLogFilter) for f in handler.filters):
+            handler.addFilter(request_filter)
+
+
+_configure_logging()
+logger = logging.getLogger(__name__)
 
 DEFAULT_CORS_ORIGINS = [
     "http://localhost:5173",
@@ -41,16 +79,114 @@ def _get_client_dist_dir() -> Path:
     return (BASE_DIR / "client" / "dist").resolve()
 
 
-app = FastAPI(title=os.getenv("APP_NAME", "Terravyn API"))
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    ensure_on_startup = (
+        os.getenv("MONGODB_ENSURE_INDEXES_ON_STARTUP", "true").strip().lower()
+        not in {"0", "false", "no", "off"}
+    )
+    if ensure_on_startup and not application.dependency_overrides:
+        await asyncio.to_thread(db.ensure_indexes)
+    try:
+        yield
+    finally:
+        db.close_client()
+
+
+app = FastAPI(title=os.getenv("APP_NAME", "Terravyn API"), lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_parse_cors_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
-    expose_headers=["X-Total-Count", "Retry-After"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    expose_headers=["X-Total-Count", "Retry-After", "X-Request-ID"],
 )
+
+
+@app.middleware("http")
+async def request_context_middleware(request: Request, call_next):
+    incoming_id = request.headers.get("x-request-id", "").strip()
+    req_id = incoming_id if incoming_id and len(incoming_id) <= 64 else str(uuid4())
+    token = request_id_var.set(req_id)
+    started_at = time.perf_counter()
+    try:
+        response = await call_next(request)
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        response.headers["X-Request-ID"] = req_id
+        logger.info(
+            "%s %s -> %d (%.1fms)",
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+        )
+        return response
+    finally:
+        request_id_var.reset(token)
+
+
+@app.exception_handler(PyMongoError)
+async def handle_pymongo_error(request: Request, exc: PyMongoError) -> JSONResponse:
+    req_id = request_id_var.get("-")
+    logger.exception(
+        "Database error on %s %s: %s",
+        request.method,
+        request.url.path,
+        exc,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "detail": "Database service is temporarily unavailable. Please try again.",
+            "request_id": req_id,
+        },
+        headers={"X-Request-ID": req_id},
+    )
+
+
+@app.exception_handler(OpenAIError)
+@app.exception_handler(LLMConfigurationError)
+@app.exception_handler(LLMServiceError)
+async def handle_llm_error(request: Request, exc: Exception) -> JSONResponse:
+    req_id = request_id_var.get("-")
+    status_code, detail = map_llm_exception(exc)
+    logger.exception(
+        "LLM error (%d) on %s %s: %s",
+        status_code,
+        request.method,
+        request.url.path,
+        exc,
+    )
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "detail": detail,
+            "request_id": req_id,
+        },
+        headers={"X-Request-ID": req_id},
+    )
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    req_id = request_id_var.get("-")
+    logger.exception(
+        "Unhandled error on %s %s: %s",
+        request.method,
+        request.url.path,
+        exc,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "detail": "An unexpected internal error occurred.",
+            "request_id": req_id,
+        },
+        headers={"X-Request-ID": req_id},
+    )
+
 
 app.include_router(auth_router)
 app.include_router(sessions_router)
@@ -58,8 +194,26 @@ app.include_router(rubrics_router)
 
 
 @app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+async def health() -> JSONResponse:
+    db_ok, db_error = await asyncio.to_thread(db.ping_database)
+    llm_configured = bool(os.getenv("OPENAI_API_KEY", "").strip())
+
+    checks = {
+        "database": "ok" if db_ok else (db_error or "error"),
+        "llm": "configured" if llm_configured else "unconfigured",
+    }
+    healthy = db_ok and llm_configured
+    return JSONResponse(
+        status_code=(
+            status.HTTP_200_OK
+            if healthy
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        ),
+        content={
+            "status": "ok" if healthy else "degraded",
+            "checks": checks,
+        },
+    )
 
 
 def mount_frontend_dist(application: FastAPI, dist_dir: Path) -> bool:

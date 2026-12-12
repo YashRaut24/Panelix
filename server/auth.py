@@ -227,7 +227,7 @@ class AuthResponse(BaseModel):
 
 
 def get_users_collection() -> Collection[dict[str, Any]]:
-    return db.db["users"]
+    return db.get_db()["users"]
 
 
 UsersCollection = Annotated[
