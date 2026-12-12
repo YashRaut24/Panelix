@@ -274,6 +274,13 @@ type UserAccount = {
   created_at: string
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '')
+
+function apiUrl(path: string): string {
+  return `${API_BASE_URL}${path}`
+}
+
+axios.defaults.baseURL = API_BASE_URL
 axios.defaults.withCredentials = true
 
 function getErrorMessage(error: unknown): string {
@@ -337,6 +344,7 @@ function App() {
   const [questionElapsedSeconds, setQuestionElapsedSeconds] = useState(0)
   const questionStartedAtRef = useRef<number | null>(null)
   const questionElapsedBaseRef = useRef(0)
+  const accessTokenRef = useRef<string | null>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
   const currentQuestion = messages.filter((message) => message.role === 'interviewer').length
   const currentInterviewerMessage = [...messages].reverse().find((message) => message.role === 'interviewer')
@@ -499,8 +507,18 @@ function App() {
     setQuestionElapsedSeconds(0)
   }
 
+  function setAuthToken(token: string | null) {
+    accessTokenRef.current = token
+    if (token) {
+      axios.defaults.headers.common.Authorization = `Bearer ${token}`
+    } else {
+      delete axios.defaults.headers.common.Authorization
+    }
+  }
+
   function handleUnauthorizedError(requestError: unknown): boolean {
     if (axios.isAxiosError(requestError) && requestError.response?.status === 401) {
+      setAuthToken(null)
       setUser(null)
       clearSessionState()
       setAuthError('Your session expired. Please sign in again.')
@@ -520,7 +538,10 @@ function App() {
       const payload = authMode === 'register'
         ? { name: authName, email: authEmail, password: authPassword }
         : { email: authEmail, password: authPassword }
-      const response = await axios.post<{ user: UserAccount }>(endpoint, payload)
+      const response = await axios.post<{ user: UserAccount; access_token?: string }>(endpoint, payload)
+      if (response.data.access_token) {
+        setAuthToken(response.data.access_token)
+      }
       setUser(response.data.user)
       setAuthPassword('')
       clearSessionState()
@@ -537,6 +558,7 @@ function App() {
     } catch {
       // Clear local user state even if logout request fails.
     }
+    setAuthToken(null)
     setUser(null)
     clearSessionState()
     setAuthError('')
@@ -606,15 +628,22 @@ function App() {
     }
 
     try {
-      const response = await fetch(`/api/sessions/${session.id}/answer/stream`, {
+      const streamHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+      }
+      if (accessTokenRef.current) {
+        streamHeaders.Authorization = `Bearer ${accessTokenRef.current}`
+      }
+      const response = await fetch(apiUrl(`/api/sessions/${session.id}/answer/stream`), {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: streamHeaders,
         body: JSON.stringify({ answer }),
       })
 
       if (!response.ok) {
         if (response.status === 401) {
+          setAuthToken(null)
           setUser(null)
           clearSessionState()
           setAuthError('Your session expired. Please sign in again.')

@@ -247,12 +247,16 @@ def _user_from_document(document: dict[str, Any]) -> UserPublic:
 
 def _set_auth_cookie(response: Response, token: str) -> None:
     secure_cookie = os.getenv("AUTH_COOKIE_SECURE", "").strip().lower() == "true"
+    samesite_raw = os.getenv("AUTH_COOKIE_SAMESITE", "lax").strip().lower()
+    samesite = samesite_raw if samesite_raw in {"lax", "strict", "none"} else "lax"
+    if samesite == "none":
+        secure_cookie = True
     response.set_cookie(
         key=AUTH_COOKIE_NAME,
         value=token,
         max_age=_get_token_ttl_seconds(),
         httponly=True,
-        samesite="lax",
+        samesite=samesite,
         secure=secure_cookie,
         path="/",
     )
