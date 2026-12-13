@@ -295,8 +295,8 @@ function SessionChatContent({ sessionId }: { sessionId: string }) {
                     <>
                       <strong>Points to explore</strong>
                       <ul>
-                        {message.evaluation.technical_evaluation.missed_points.map((point) => (
-                          <li key={point}>{point}</li>
+                        {message.evaluation.technical_evaluation.missed_points.map((point, pointIndex) => (
+                          <li key={`${pointIndex}-${point}`}>{point}</li>
                         ))}
                       </ul>
                     </>
@@ -356,7 +356,12 @@ function SessionChatContent({ sessionId }: { sessionId: string }) {
             value={answer}
             onChange={(event) => setAnswer(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (
+                event.key === 'Enter'
+                && !event.shiftKey
+                && !event.nativeEvent.isComposing
+                && event.keyCode !== 229
+              ) {
                 event.preventDefault()
                 event.currentTarget.form?.requestSubmit()
               }

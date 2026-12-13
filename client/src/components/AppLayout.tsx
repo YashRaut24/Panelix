@@ -18,7 +18,9 @@ export function AppLayout() {
   const isHistoryRoute = Boolean(useMatch('/history'))
   const isChatRoute = Boolean(useMatch('/sessions/:sessionId'))
   const isReportRoute = Boolean(useMatch('/sessions/:sessionId/report'))
-  const inSessionFlow = isChatRoute || isReportRoute
+  const isStep1Active = !isChatRoute && !isReportRoute
+  const isStep2Active = isChatRoute && !isReportRoute
+  const isStep3Active = isReportRoute
 
   useEffect(() => {
     document.title = getPageTitle(location.pathname)
@@ -67,17 +69,26 @@ export function AppLayout() {
             and we’ll take it one question at a time.
           </p>
           <div className="step-list" aria-label="Interview steps">
-            <div className={`step-item${inSessionFlow ? '' : ' active'}`}>
+            <div
+              className={`step-item${isStep1Active ? ' active' : ''}`}
+              aria-current={isStep1Active ? 'step' : undefined}
+            >
               <span className="step-number">01</span>
               <span>Set your direction</span>
             </div>
             <span className="step-connector" aria-hidden="true" />
-            <div className={`step-item${inSessionFlow ? ' active' : ''}`}>
+            <div
+              className={`step-item${isStep2Active ? ' active' : ''}`}
+              aria-current={isStep2Active ? 'step' : undefined}
+            >
               <span className="step-number">02</span>
               <span>Find your rhythm</span>
             </div>
             <span className="step-connector" aria-hidden="true" />
-            <div className={`step-item${isReportRoute ? ' active' : ''}`}>
+            <div
+              className={`step-item${isStep3Active ? ' active' : ''}`}
+              aria-current={isStep3Active ? 'step' : undefined}
+            >
               <span className="step-number">03</span>
               <span>Grow with insight</span>
             </div>

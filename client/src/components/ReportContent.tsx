@@ -78,14 +78,18 @@ export function ReportContent({ reportData, subScores, idPrefix, scale }: Report
       <section className="report-section" aria-labelledby={`${idPrefix}-strengths-heading`}>
         <h3 id={`${idPrefix}-strengths-heading`}>What went well</h3>
         <ul className="report-list strengths-list">
-          {reportData.strengths.map((strength) => <li key={strength}>{strength}</li>)}
+          {reportData.strengths.map((strength, index) => (
+            <li key={`${index}-${strength}`}>{strength}</li>
+          ))}
         </ul>
       </section>
 
       <section className="report-section" aria-labelledby={`${idPrefix}-weaknesses-heading`}>
         <h3 id={`${idPrefix}-weaknesses-heading`}>Room to grow</h3>
         <ul className="report-list weaknesses-list">
-          {reportData.weaknesses.map((weakness) => <li key={weakness}>{weakness}</li>)}
+          {reportData.weaknesses.map((weakness, index) => (
+            <li key={`${index}-${weakness}`}>{weakness}</li>
+          ))}
         </ul>
       </section>
 

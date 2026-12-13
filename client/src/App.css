@@ -818,7 +818,6 @@
   padding: 12px 13px;
   border: 1px solid #e6e9e4;
   border-radius: 5px;
-  outline: 0;
   color: #384b42;
   background: #fff;
   font-size: 12px;
@@ -829,6 +828,10 @@
 .answer-form textarea:focus {
   border-color: #83a894;
   box-shadow: 0 0 0 3px rgba(69, 122, 94, 0.09);
+}
+
+.answer-form textarea:focus:not(:focus-visible) {
+  outline: 0;
 }
 
 .answer-form textarea::placeholder {
