@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { Link, Outlet, useLocation, useMatch, useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 
@@ -90,7 +90,15 @@ export function AppLayout() {
         </div>
 
         <div className="form-card" aria-busy={authChecking || undefined}>
-          <Outlet />
+          <Suspense
+            fallback={(
+              <div className="history-panel" aria-busy="true">
+                <p className="history-status" role="status">Loading…</p>
+              </div>
+            )}
+          >
+            <Outlet />
+          </Suspense>
         </div>
       </section>
 

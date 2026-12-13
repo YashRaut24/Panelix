@@ -1,19 +1,26 @@
-import type { ReactNode } from 'react'
+import { lazy, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import './App.css'
 import { AppLayout } from './components/AppLayout'
 import { AuthProvider } from './context/AuthContext'
 import { useAuth } from './hooks/useAuth'
 import { AuthPage } from './pages/AuthPage'
-import { HistoryPage } from './pages/HistoryPage'
-import { SessionChatPage } from './pages/SessionChatPage'
-import { SessionReportPage } from './pages/SessionReportPage'
 import { SetupPage } from './pages/SetupPage'
 
-function AuthCheckingFallback() {
+const HistoryPage = lazy(() => (
+  import('./pages/HistoryPage').then((module) => ({ default: module.HistoryPage }))
+))
+const SessionChatPage = lazy(() => (
+  import('./pages/SessionChatPage').then((module) => ({ default: module.SessionChatPage }))
+))
+const SessionReportPage = lazy(() => (
+  import('./pages/SessionReportPage').then((module) => ({ default: module.SessionReportPage }))
+))
+
+function RouteLoadingFallback({ message = 'Loading…' }: { message?: string }) {
   return (
-    <div className="history-panel">
-      <p className="history-status" role="status">Checking your session…</p>
+    <div className="history-panel" aria-busy="true">
+      <p className="history-status" role="status">{message}</p>
     </div>
   )
 }
@@ -23,7 +30,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation()
 
   if (authChecking) {
-    return <AuthCheckingFallback />
+    return <RouteLoadingFallback message="Checking your session…" />
   }
   if (!user) {
     const from = `${location.pathname}${location.search}`
@@ -37,7 +44,7 @@ function GuestOnly({ children }: { children: ReactNode }) {
   const location = useLocation()
 
   if (authChecking) {
-    return <AuthCheckingFallback />
+    return <RouteLoadingFallback message="Checking your session…" />
   }
   if (user) {
     const from = (location.state as { from?: string } | null)?.from

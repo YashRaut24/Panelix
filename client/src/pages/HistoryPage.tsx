@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { deleteSessionRequest, fetchSessionsPage, getErrorMessage } from '../api/client'
-import { ProgressChart } from '../components/ProgressChart'
 import { useAuth } from '../hooks/useAuth'
 import { difficulties, HISTORY_PAGE_SIZE, type SessionSummary } from '../types/interview'
 import { formatSessionDate } from '../utils/interview'
+
+const ProgressChart = lazy(() => (
+  import('../components/ProgressChart').then((module) => ({ default: module.ProgressChart }))
+))
 
 export function HistoryPage() {
   const { handleUnauthorized } = useAuth()
@@ -123,7 +126,9 @@ export function HistoryPage() {
         </div>
       ) : (
         <>
-          <ProgressChart sessions={sessions} />
+          <Suspense fallback={<p className="history-status" role="status">Loading progress chart…</p>}>
+            <ProgressChart sessions={sessions} />
+          </Suspense>
           <div className="history-list">
             {sessions.map((summary) => {
               const target = summary.finished
