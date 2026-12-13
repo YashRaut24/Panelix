@@ -69,10 +69,20 @@ server\venv\Scripts\python.exe -m pip install -r server\requirements.txt
 Start the API:
 
 ```powershell
-server\venv\Scripts\python.exe -m uvicorn main:app --app-dir server --reload
+server\venv\Scripts\python.exe -m uvicorn server.main:app --reload
 ```
 
 The health endpoint is available at `http://127.0.0.1:8000/health`.
+
+### Docker Compose (Full Stack + MongoDB)
+
+Copy `.env.example` to `.env`, set `OPENAI_API_KEY` and `JWT_SECRET`, then build and start the full stack:
+
+```powershell
+docker compose up --build
+```
+
+The app (built React SPA + FastAPI `/api`) runs at `http://localhost:8000`.
 
 ### Frontend
 
@@ -87,6 +97,7 @@ The Vite app runs at `http://localhost:5173` and proxies `/api` to `http://127.0
 Useful frontend commands:
 
 ```powershell
+npm test
 npm run build
 npm run lint
 ```
