@@ -107,10 +107,10 @@ npm run lint
 Run the full interactive flow:
 
 ```powershell
-server\venv\Scripts\python.exe -m server.interviewer_cli --role "backend intern" --difficulty medium --max-questions 10
+server\venv\Scripts\python.exe -m server.interviewer_cli --role "backend intern" --difficulty medium --max-questions 10 --focus "Balanced interview"
 ```
 
-Type `/quit` to end early. Use `--rubric` to select another rubric JSON file.
+Type `/quit` to end early (if at least one answer was submitted, a Coach report is generated). Use `--rubric` to select another rubric JSON file, `--focus` to target a rubric criterion, `--user-email` to link the session to a registered account in MongoDB, or `--no-persist` to skip saving to MongoDB.
 
 ## API
 
