@@ -21,6 +21,9 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_SDK_MAX_RETRIES = 2
 DEFAULT_VALIDATION_RETRIES = 2
 DEFAULT_TEMPERATURE = 0.2
+GROQ_DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 
 
 class LLMConfigurationError(RuntimeError):
@@ -31,38 +34,86 @@ class LLMServiceError(RuntimeError):
     """Raised when the LLM fails to return a valid response after retries."""
 
 
-def _get_float_env(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        return float(raw)
-    except ValueError as error:
-        raise LLMConfigurationError(f"{name} must be a valid number") from error
+def _first_env(*names: str) -> str | None:
+    for name in names:
+        raw = os.getenv(name)
+        if raw is not None and raw.strip():
+            return raw.strip()
+    return None
 
 
-def _get_int_env(name: str, default: int | None = None) -> int | None:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        return int(raw)
-    except ValueError as error:
-        raise LLMConfigurationError(f"{name} must be a valid integer") from error
+def _get_float_env(name: str | tuple[str, ...], default: float) -> float:
+    names = (name,) if isinstance(name, str) else name
+    for env_name in names:
+        raw = os.getenv(env_name)
+        if raw is not None and raw.strip():
+            try:
+                return float(raw)
+            except ValueError as error:
+                raise LLMConfigurationError(f"{env_name} must be a valid number") from error
+    return default
+
+
+def _get_int_env(
+    name: str | tuple[str, ...],
+    default: int | None = None,
+) -> int | None:
+    names = (name,) if isinstance(name, str) else name
+    for env_name in names:
+        raw = os.getenv(env_name)
+        if raw is not None and raw.strip():
+            try:
+                return int(raw)
+            except ValueError as error:
+                raise LLMConfigurationError(f"{env_name} must be a valid integer") from error
+    return default
+
+
+def is_llm_configured() -> bool:
+    return bool(_first_env("GROQ_API_KEY", "OPENAI_API_KEY"))
+
+
+def _resolve_llm_credentials() -> tuple[str, str | None]:
+    groq_key = _first_env("GROQ_API_KEY")
+    if groq_key:
+        base_url = _first_env("GROQ_BASE_URL", "LLM_BASE_URL") or GROQ_DEFAULT_BASE_URL
+        return groq_key, base_url
+
+    openai_key = _first_env("OPENAI_API_KEY")
+    if openai_key:
+        base_url = _first_env("OPENAI_BASE_URL", "LLM_BASE_URL")
+        return openai_key, base_url
+
+    raise LLMConfigurationError("GROQ_API_KEY is not configured")
+
+
+def _resolve_model() -> str:
+    if _first_env("GROQ_API_KEY"):
+        return _first_env("GROQ_MODEL", "LLM_MODEL", "OPENAI_MODEL") or DEFAULT_GROQ_MODEL
+    if _first_env("OPENAI_API_KEY"):
+        return _first_env("OPENAI_MODEL", "LLM_MODEL", "GROQ_MODEL") or DEFAULT_OPENAI_MODEL
+    return _first_env("GROQ_MODEL", "LLM_MODEL", "OPENAI_MODEL") or DEFAULT_GROQ_MODEL
 
 
 @lru_cache(maxsize=1)
 def _get_client() -> OpenAI:
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise LLMConfigurationError("OPENAI_API_KEY is not configured")
-    timeout = _get_float_env("OPENAI_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
-    sdk_retries = _get_int_env("OPENAI_SDK_MAX_RETRIES", DEFAULT_SDK_MAX_RETRIES)
-    return OpenAI(
-        api_key=api_key,
-        timeout=timeout,
-        max_retries=max(0, sdk_retries or 0),
+    api_key, base_url = _resolve_llm_credentials()
+    timeout = _get_float_env(
+        ("GROQ_TIMEOUT_SECONDS", "LLM_TIMEOUT_SECONDS", "OPENAI_TIMEOUT_SECONDS"),
+        DEFAULT_TIMEOUT_SECONDS,
     )
+    sdk_retries = _get_int_env(
+        ("GROQ_SDK_MAX_RETRIES", "LLM_SDK_MAX_RETRIES", "OPENAI_SDK_MAX_RETRIES"),
+        DEFAULT_SDK_MAX_RETRIES,
+    )
+    client_kwargs: dict[str, object] = {
+        "api_key": api_key,
+        "timeout": timeout,
+        "max_retries": max(0, sdk_retries or 0),
+    }
+    if base_url is not None:
+        client_kwargs["base_url"] = base_url
+    return OpenAI(**client_kwargs)
 
 
 _async_clients: weakref.WeakKeyDictionary[
@@ -71,19 +122,26 @@ _async_clients: weakref.WeakKeyDictionary[
 
 
 def _get_async_client() -> AsyncOpenAI:
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise LLMConfigurationError("OPENAI_API_KEY is not configured")
+    api_key, base_url = _resolve_llm_credentials()
     loop = asyncio.get_running_loop()
     client = _async_clients.get(loop)
     if client is None:
-        timeout = _get_float_env("OPENAI_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
-        sdk_retries = _get_int_env("OPENAI_SDK_MAX_RETRIES", DEFAULT_SDK_MAX_RETRIES)
-        client = AsyncOpenAI(
-            api_key=api_key,
-            timeout=timeout,
-            max_retries=max(0, sdk_retries or 0),
+        timeout = _get_float_env(
+            ("GROQ_TIMEOUT_SECONDS", "LLM_TIMEOUT_SECONDS", "OPENAI_TIMEOUT_SECONDS"),
+            DEFAULT_TIMEOUT_SECONDS,
         )
+        sdk_retries = _get_int_env(
+            ("GROQ_SDK_MAX_RETRIES", "LLM_SDK_MAX_RETRIES", "OPENAI_SDK_MAX_RETRIES"),
+            DEFAULT_SDK_MAX_RETRIES,
+        )
+        client_kwargs: dict[str, object] = {
+            "api_key": api_key,
+            "timeout": timeout,
+            "max_retries": max(0, sdk_retries or 0),
+        }
+        if base_url is not None:
+            client_kwargs["base_url"] = base_url
+        client = AsyncOpenAI(**client_kwargs)
         _async_clients[loop] = client
     return client
 
@@ -219,7 +277,8 @@ def _build_response_format(
 ) -> dict[str, object]:
     if output_format == "text":
         return {"type": "text"}
-    if response_model is not None:
+    preferred_format = (os.getenv("LLM_RESPONSE_FORMAT") or "json_schema").strip().lower()
+    if response_model is not None and preferred_format != "json_object":
         return {
             "type": "json_schema",
             "json_schema": {
@@ -246,18 +305,34 @@ def generate_response(
     resolved_temperature = (
         temperature
         if temperature is not None
-        else _get_float_env("OPENAI_TEMPERATURE", DEFAULT_TEMPERATURE)
+        else _get_float_env(
+            ("GROQ_TEMPERATURE", "LLM_TEMPERATURE", "OPENAI_TEMPERATURE"),
+            DEFAULT_TEMPERATURE,
+        )
     )
-    resolved_seed = seed if seed is not None else _get_int_env("OPENAI_SEED")
+    resolved_seed = (
+        seed
+        if seed is not None
+        else _get_int_env(("GROQ_SEED", "LLM_SEED", "OPENAI_SEED"))
+    )
     resolved_timeout = (
         timeout
         if timeout is not None
-        else _get_float_env("OPENAI_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
+        else _get_float_env(
+            ("GROQ_TIMEOUT_SECONDS", "LLM_TIMEOUT_SECONDS", "OPENAI_TIMEOUT_SECONDS"),
+            DEFAULT_TIMEOUT_SECONDS,
+        )
     )
     resolved_retries = (
         max_retries
         if max_retries is not None
-        else (_get_int_env("OPENAI_VALIDATION_RETRIES", DEFAULT_VALIDATION_RETRIES) or 0)
+        else (
+            _get_int_env(
+                ("GROQ_VALIDATION_RETRIES", "LLM_VALIDATION_RETRIES", "OPENAI_VALIDATION_RETRIES"),
+                DEFAULT_VALIDATION_RETRIES,
+            )
+            or 0
+        )
     )
     resolved_retries = max(0, resolved_retries)
 
@@ -267,7 +342,7 @@ def generate_response(
         *messages,
     ]
     client = _get_client()
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    model = _resolve_model()
 
     last_error: Exception | None = None
     for attempt in range(resolved_retries + 1):
@@ -285,12 +360,12 @@ def generate_response(
             completion = client.chat.completions.create(**create_kwargs)
         except OpenAIError as error:
             logger.warning(
-                "OpenAI request failed on attempt %d/%d: %s",
+                "LLM request failed on attempt %d/%d: %s",
                 attempt + 1,
                 resolved_retries + 1,
                 error,
             )
-            raise LLMServiceError(f"OpenAI request failed: {error}") from error
+            raise LLMServiceError(f"LLM request failed: {error}") from error
 
         message = completion.choices[0].message
         content = message.content
@@ -375,18 +450,34 @@ async def generate_response_async(
     resolved_temperature = (
         temperature
         if temperature is not None
-        else _get_float_env("OPENAI_TEMPERATURE", DEFAULT_TEMPERATURE)
+        else _get_float_env(
+            ("GROQ_TEMPERATURE", "LLM_TEMPERATURE", "OPENAI_TEMPERATURE"),
+            DEFAULT_TEMPERATURE,
+        )
     )
-    resolved_seed = seed if seed is not None else _get_int_env("OPENAI_SEED")
+    resolved_seed = (
+        seed
+        if seed is not None
+        else _get_int_env(("GROQ_SEED", "LLM_SEED", "OPENAI_SEED"))
+    )
     resolved_timeout = (
         timeout
         if timeout is not None
-        else _get_float_env("OPENAI_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
+        else _get_float_env(
+            ("GROQ_TIMEOUT_SECONDS", "LLM_TIMEOUT_SECONDS", "OPENAI_TIMEOUT_SECONDS"),
+            DEFAULT_TIMEOUT_SECONDS,
+        )
     )
     resolved_retries = (
         max_retries
         if max_retries is not None
-        else (_get_int_env("OPENAI_VALIDATION_RETRIES", DEFAULT_VALIDATION_RETRIES) or 0)
+        else (
+            _get_int_env(
+                ("GROQ_VALIDATION_RETRIES", "LLM_VALIDATION_RETRIES", "OPENAI_VALIDATION_RETRIES"),
+                DEFAULT_VALIDATION_RETRIES,
+            )
+            or 0
+        )
     )
     resolved_retries = max(0, resolved_retries)
 
@@ -396,7 +487,7 @@ async def generate_response_async(
         *messages,
     ]
     client = _get_async_client()
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    model = _resolve_model()
 
     last_error: Exception | None = None
     for attempt in range(resolved_retries + 1):
@@ -414,12 +505,12 @@ async def generate_response_async(
             completion = await client.chat.completions.create(**create_kwargs)
         except OpenAIError as error:
             logger.warning(
-                "Async OpenAI request failed on attempt %d/%d: %s",
+                "Async LLM request failed on attempt %d/%d: %s",
                 attempt + 1,
                 resolved_retries + 1,
                 error,
             )
-            raise LLMServiceError(f"OpenAI request failed: {error}") from error
+            raise LLMServiceError(f"LLM request failed: {error}") from error
 
         message = completion.choices[0].message
         content = message.content
@@ -492,18 +583,34 @@ async def stream_structured_response(
     resolved_temperature = (
         temperature
         if temperature is not None
-        else _get_float_env("OPENAI_TEMPERATURE", DEFAULT_TEMPERATURE)
+        else _get_float_env(
+            ("GROQ_TEMPERATURE", "LLM_TEMPERATURE", "OPENAI_TEMPERATURE"),
+            DEFAULT_TEMPERATURE,
+        )
     )
-    resolved_seed = seed if seed is not None else _get_int_env("OPENAI_SEED")
+    resolved_seed = (
+        seed
+        if seed is not None
+        else _get_int_env(("GROQ_SEED", "LLM_SEED", "OPENAI_SEED"))
+    )
     resolved_timeout = (
         timeout
         if timeout is not None
-        else _get_float_env("OPENAI_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
+        else _get_float_env(
+            ("GROQ_TIMEOUT_SECONDS", "LLM_TIMEOUT_SECONDS", "OPENAI_TIMEOUT_SECONDS"),
+            DEFAULT_TIMEOUT_SECONDS,
+        )
     )
     resolved_retries = (
         max_retries
         if max_retries is not None
-        else (_get_int_env("OPENAI_VALIDATION_RETRIES", DEFAULT_VALIDATION_RETRIES) or 0)
+        else (
+            _get_int_env(
+                ("GROQ_VALIDATION_RETRIES", "LLM_VALIDATION_RETRIES", "OPENAI_VALIDATION_RETRIES"),
+                DEFAULT_VALIDATION_RETRIES,
+            )
+            or 0
+        )
     )
     resolved_retries = max(0, resolved_retries)
 
@@ -513,7 +620,7 @@ async def stream_structured_response(
         *messages,
     ]
     client = _get_async_client()
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    model = _resolve_model()
 
     create_kwargs: dict[str, object] = {
         "model": model,
@@ -546,8 +653,8 @@ async def stream_structured_response(
                 if text_delta:
                     yield ("delta", text_delta)
     except OpenAIError as error:
-        logger.warning("Async OpenAI streaming request failed: %s", error)
-        raise LLMServiceError(f"OpenAI request failed: {error}") from error
+        logger.warning("Async LLM streaming request failed: %s", error)
+        raise LLMServiceError(f"LLM request failed: {error}") from error
 
     content = "".join(chunks)
     if refusal_chunks or not content:

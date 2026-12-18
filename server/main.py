@@ -18,7 +18,7 @@ from pymongo.errors import PyMongoError
 
 from . import db
 from .auth import auth_router, validate_auth_configuration
-from .llm import LLMConfigurationError, LLMServiceError
+from .llm import LLMConfigurationError, LLMServiceError, is_llm_configured
 from .routes import map_llm_exception, router as sessions_router, rubrics_router
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -104,7 +104,7 @@ async def lifespan(application: FastAPI):
 
 _enable_docs = _bool_env("ENABLE_API_DOCS", True)
 app = FastAPI(
-    title=os.getenv("APP_NAME", "Terravyn API"),
+    title=os.getenv("APP_NAME", "Panelix API"),
     lifespan=lifespan,
     docs_url="/docs" if _enable_docs else None,
     redoc_url="/redoc" if _enable_docs else None,
@@ -215,7 +215,7 @@ app.include_router(rubrics_router)
 @app.get("/health")
 async def health() -> JSONResponse:
     db_ok, db_error = await asyncio.to_thread(db.ping_database)
-    llm_configured = bool(os.getenv("OPENAI_API_KEY", "").strip())
+    llm_configured = is_llm_configured()
 
     checks = {
         "database": "ok" if db_ok else (db_error or "error"),

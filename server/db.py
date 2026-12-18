@@ -27,7 +27,7 @@ def _get_int_env(name: str, default: int) -> int:
 
 
 mongo_uri = os.getenv("MONGODB_URI", "mongodb://localhost:27017")
-database_name = os.getenv("MONGODB_DATABASE", "terravyn")
+database_name = os.getenv("MONGODB_DATABASE", "panelix")
 
 
 def _create_client() -> MongoClient:

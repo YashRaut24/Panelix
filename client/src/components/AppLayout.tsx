@@ -3,12 +3,12 @@ import { Link, Outlet, useLocation, useMatch, useNavigate } from 'react-router-d
 import { useAuth } from '../hooks/useAuth'
 
 function getPageTitle(pathname: string): string {
-  if (pathname === '/login') return 'Sign in | Terravyn'
-  if (pathname === '/register') return 'Create account | Terravyn'
-  if (pathname === '/history') return 'Session history | Terravyn'
-  if (/^\/sessions\/[^/]+\/report$/.test(pathname)) return 'Interview report | Terravyn'
-  if (/^\/sessions\/[^/]+$/.test(pathname)) return 'Interview session | Terravyn'
-  return 'Set up your interview | Terravyn'
+  if (pathname === '/login') return 'Sign in | Panelix'
+  if (pathname === '/register') return 'Create account | Panelix'
+  if (pathname === '/history') return 'Session history | Panelix'
+  if (/^\/sessions\/[^/]+\/report$/.test(pathname)) return 'Interview report | Panelix'
+  if (/^\/sessions\/[^/]+$/.test(pathname)) return 'Interview session | Panelix'
+  return 'Set up your interview | Panelix'
 }
 
 export function AppLayout() {
@@ -37,10 +37,10 @@ export function AppLayout() {
         <Link
           className="wordmark wordmark-button"
           to="/"
-          aria-label="Terravyn home"
+          aria-label="Panelix home"
         >
-          <span className="wordmark-icon" aria-hidden="true">T</span>
-          terravyn
+          <span className="wordmark-icon" aria-hidden="true">P</span>
+          panelix
         </Link>
         <div className="topbar-actions">
           {user && !isHistoryRoute && (
@@ -114,7 +114,7 @@ export function AppLayout() {
       </section>
 
       <footer className="page-footer">
-        <span>© 2026 Terravyn</span>
+        <span>© 2026 Panelix</span>
         <span>Thoughtful practice. Meaningful progress.</span>
       </footer>
     </main>

@@ -156,7 +156,7 @@ class LiveMongoDbIntegrationTests(unittest.TestCase):
             os.environ,
             {
                 "JWT_SECRET": "live-mongo-integration-test-secret",
-                "OPENAI_API_KEY": os.getenv("OPENAI_API_KEY") or "sk-test-placeholder",
+                "GROQ_API_KEY": os.getenv("GROQ_API_KEY") or "gsk-test-placeholder",
             },
         )
         self._env_patch.start()
@@ -340,11 +340,12 @@ class LiveMongoDbIntegrationTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    os.getenv("RUN_LIVE_LLM_TESTS") == "1" and bool(os.getenv("OPENAI_API_KEY")),
-    "Set RUN_LIVE_LLM_TESTS=1 and OPENAI_API_KEY to run live OpenAI JSON schema smoke tests.",
+    os.getenv("RUN_LIVE_LLM_TESTS") == "1"
+    and bool(os.getenv("GROQ_API_KEY") or os.getenv("OPENAI_API_KEY")),
+    "Set RUN_LIVE_LLM_TESTS=1 and GROQ_API_KEY to run live LLM JSON schema smoke tests.",
 )
-class LiveOpenAISmokeTests(unittest.TestCase):
-    def test_live_openai_interviewer_adheres_to_schema(self) -> None:
+class LiveLLMSmokeTests(unittest.TestCase):
+    def test_live_llm_interviewer_adheres_to_schema(self) -> None:
         from server.agents.interviewer import ask_question
         from server.routes import _load_rubric
 

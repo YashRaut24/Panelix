@@ -33,7 +33,11 @@ class MainAppTests(unittest.TestCase):
         with (
             patch.object(db, "ensure_indexes", return_value=True) as ensure_idx,
             patch.object(db, "ping_database", return_value=(True, None)),
-            patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}, clear=False),
+            patch.dict(
+                os.environ,
+                {"GROQ_API_KEY": "gsk-test", "OPENAI_API_KEY": ""},
+                clear=False,
+            ),
             TestClient(app) as client,
         ):
             ensure_idx.assert_called_once()
@@ -109,7 +113,11 @@ class MainAppTests(unittest.TestCase):
         with (
             patch.object(db, "ensure_indexes", return_value=False),
             patch.object(db, "ping_database", return_value=(False, "unavailable")),
-            patch.dict(os.environ, {"OPENAI_API_KEY": ""}, clear=False),
+            patch.dict(
+                os.environ,
+                {"GROQ_API_KEY": "", "OPENAI_API_KEY": ""},
+                clear=False,
+            ),
             TestClient(app) as client,
         ):
             degraded = client.get("/health")

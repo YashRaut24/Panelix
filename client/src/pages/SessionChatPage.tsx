@@ -281,7 +281,7 @@ function SessionChatContent({ sessionId }: { sessionId: string }) {
         {messages.map((message, index) => (
           <div className={`chat-message ${message.role}`} key={`${message.role}-${index}`}>
             <span className="message-author">
-              {message.role === 'interviewer' ? 'Terravyn' : 'You'}
+              {message.role === 'interviewer' ? 'Panelix' : 'You'}
             </span>
             <p className="message-bubble">{message.content}</p>
             {message.evaluation && (
@@ -311,7 +311,7 @@ function SessionChatContent({ sessionId }: { sessionId: string }) {
         {loading && (
           streamingQuestion ? (
             <div className="chat-message interviewer" role="status" aria-label="Interviewer is responding">
-              <span className="message-author">Terravyn</span>
+              <span className="message-author">Panelix</span>
               <p className="message-bubble">
                 {streamingQuestion}
                 <span className="streaming-cursor" aria-hidden="true" />
@@ -319,7 +319,7 @@ function SessionChatContent({ sessionId }: { sessionId: string }) {
             </div>
           ) : (
             <div className="chat-message interviewer typing-message" role="status" aria-label="Interviewer is thinking">
-              <span className="message-author">Terravyn</span>
+              <span className="message-author">Panelix</span>
               <span className="typing-indicator" aria-hidden="true">
                 <span /><span /><span />
               </span>

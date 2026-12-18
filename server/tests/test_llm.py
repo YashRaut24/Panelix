@@ -116,9 +116,23 @@ class GenerateResponseTests(unittest.TestCase):
                 )
 
     def test_raises_configuration_error_when_api_key_missing(self) -> None:
-        with patch.dict(os.environ, {"OPENAI_API_KEY": ""}, clear=False):
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "", "OPENAI_API_KEY": ""},
+            clear=False,
+        ):
             with self.assertRaises(LLMConfigurationError):
                 llm._get_client()
+
+    def test_uses_groq_base_url_and_default_model_when_groq_key_set(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"GROQ_API_KEY": "gsk-test-key", "OPENAI_API_KEY": "", "GROQ_MODEL": ""},
+            clear=False,
+        ):
+            client = llm._get_client()
+            self.assertEqual(str(client.base_url).rstrip("/"), "https://api.groq.com/openai/v1")
+            self.assertEqual(llm._resolve_model(), "openai/gpt-oss-20b")
 
     def test_compacts_long_interviewer_and_coach_contexts(self) -> None:
         long_notes = "\n".join(f"Turn {index} evaluation note detail" for index in range(300))

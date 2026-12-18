@@ -28,7 +28,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 logger = logging.getLogger(__name__)
 
-AUTH_COOKIE_NAME = "terravyn_session"
+AUTH_COOKIE_NAME = "panelix_session"
 DEFAULT_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7  # 7 days
 SCRYPT_N = 16384
 SCRYPT_R = 8
@@ -89,7 +89,7 @@ def verify_password(password: str, encoded_hash: str) -> bool:
     return hmac.compare_digest(derived, expected)
 
 
-DUMMY_PASSWORD_HASH = hash_password("terravyn-timing-dummy-password")
+DUMMY_PASSWORD_HASH = hash_password("panelix-timing-dummy-password")
 
 
 _INSECURE_PLACEHOLDER_SECRETS = {

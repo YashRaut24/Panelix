@@ -44,7 +44,7 @@ function renderApp(initialEntries: string[] = ['/']) {
   )
 }
 
-describe('Terravyn App routing and interview flows', () => {
+describe('Panelix App routing and interview flows', () => {
   beforeEach(() => {
     vi.mocked(api.fetchRubrics).mockResolvedValue(FALLBACK_RUBRICS)
     vi.mocked(api.logoutRequest).mockResolvedValue(undefined)
@@ -57,7 +57,7 @@ describe('Terravyn App routing and interview flows', () => {
 
     renderApp(['/history'])
 
-    expect(await screen.findByRole('heading', { name: /sign in to terravyn/i })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /sign in to panelix/i })).toBeInTheDocument()
 
     const user = userEvent.setup()
     await user.type(screen.getByLabelText(/email address/i), 'alex@example.com')

@@ -14,7 +14,7 @@ STRONG_HR_AVERAGE_MIN = 4
 # Shared bounded executor for synchronous callers (e.g. CLI); async FastAPI uses asyncio.to_thread.
 _EVALUATOR_EXECUTOR = ThreadPoolExecutor(
     max_workers=8,
-    thread_name_prefix="terravyn-eval",
+    thread_name_prefix="panelix-eval",
 )
 
 

@@ -47,7 +47,7 @@ export function AuthPage({ mode }: AuthPageProps) {
       <div className="card-heading">
         <p className="card-kicker">{mode === 'login' ? 'WELCOME BACK' : 'GET STARTED'}</p>
         <h2 id="auth-heading">
-          {mode === 'login' ? 'Sign in to Terravyn' : 'Create your account'}
+          {mode === 'login' ? 'Sign in to Panelix' : 'Create your account'}
         </h2>
         <p className="card-subtitle">
           {mode === 'login'
@@ -133,7 +133,7 @@ export function AuthPage({ mode }: AuthPageProps) {
 
         <div className="auth-switch">
           <span>
-            {mode === 'login' ? 'New to Terravyn?' : 'Already have an account?'}
+            {mode === 'login' ? 'New to Panelix?' : 'Already have an account?'}
           </span>
           <Link
             className="text-button"
