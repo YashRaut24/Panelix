@@ -40,6 +40,22 @@ class MainAppTests(unittest.TestCase):
             health = client.get("/health", headers={"X-Request-ID": "req-123"})
             self.assertEqual(health.status_code, 200)
             self.assertEqual(health.headers.get("x-request-id"), "req-123")
+            self.assertEqual(health.headers.get("x-content-type-options"), "nosniff")
+            self.assertEqual(health.headers.get("x-frame-options"), "DENY")
+            self.assertEqual(
+                health.headers.get("referrer-policy"),
+                "strict-origin-when-cross-origin",
+            )
+
+            invalid_req_id = client.get(
+                "/health",
+                headers={"X-Request-ID": "bad id with spaces!"},
+            )
+            self.assertEqual(invalid_req_id.status_code, 200)
+            self.assertNotEqual(
+                invalid_req_id.headers.get("x-request-id"),
+                "bad id with spaces!",
+            )
             self.assertEqual(
                 health.json(),
                 {

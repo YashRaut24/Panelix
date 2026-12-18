@@ -76,7 +76,7 @@ The health endpoint is available at `http://127.0.0.1:8000/health`.
 
 ### Docker Compose (Full Stack + MongoDB)
 
-Copy `.env.example` to `.env`, set `OPENAI_API_KEY` and `JWT_SECRET`, then build and start the full stack:
+Copy `.env.example` to `.env`, set `OPENAI_API_KEY` and `AUTH_SECRET`, then build and start the full stack:
 
 ```powershell
 docker compose up --build

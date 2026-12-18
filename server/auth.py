@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
@@ -92,6 +92,12 @@ def verify_password(password: str, encoded_hash: str) -> bool:
 DUMMY_PASSWORD_HASH = hash_password("terravyn-timing-dummy-password")
 
 
+_INSECURE_PLACEHOLDER_SECRETS = {
+    "change-me-to-a-long-random-secret",
+    "change-this-in-production",
+}
+
+
 @lru_cache(maxsize=1)
 def _get_fallback_secret() -> str:
     logger.warning(
@@ -100,9 +106,28 @@ def _get_fallback_secret() -> str:
     return secrets.token_urlsafe(32)
 
 
-def _get_auth_secret() -> bytes:
+def _get_configured_auth_secret() -> str | None:
     secret = os.getenv("AUTH_SECRET") or os.getenv("JWT_SECRET")
-    if not secret or not secret.strip():
+    if secret and secret.strip():
+        return secret.strip()
+    return None
+
+
+def validate_auth_configuration() -> None:
+    """Ensure production deployments configure a non-placeholder signing secret."""
+    env_name = (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "").strip().lower()
+    if env_name not in {"prod", "production"}:
+        return
+    secret = _get_configured_auth_secret()
+    if not secret or secret in _INSECURE_PLACEHOLDER_SECRETS:
+        raise RuntimeError(
+            "AUTH_SECRET must be set to a strong, unique secret when APP_ENV=production."
+        )
+
+
+def _get_auth_secret() -> bytes:
+    secret = _get_configured_auth_secret()
+    if not secret:
         secret = _get_fallback_secret()
     return secret.encode("utf-8")
 
@@ -245,12 +270,19 @@ def _user_from_document(document: dict[str, Any]) -> UserPublic:
     )
 
 
-def _set_auth_cookie(response: Response, token: str) -> None:
+def _get_cookie_settings() -> tuple[bool, Literal["lax", "strict", "none"]]:
     secure_cookie = os.getenv("AUTH_COOKIE_SECURE", "").strip().lower() == "true"
     samesite_raw = os.getenv("AUTH_COOKIE_SAMESITE", "lax").strip().lower()
-    samesite = samesite_raw if samesite_raw in {"lax", "strict", "none"} else "lax"
+    samesite: Literal["lax", "strict", "none"] = (
+        samesite_raw if samesite_raw in {"lax", "strict", "none"} else "lax"  # type: ignore[assignment]
+    )
     if samesite == "none":
         secure_cookie = True
+    return secure_cookie, samesite
+
+
+def _set_auth_cookie(response: Response, token: str) -> None:
+    secure_cookie, samesite = _get_cookie_settings()
     response.set_cookie(
         key=AUTH_COOKIE_NAME,
         value=token,
@@ -387,7 +419,14 @@ async def login(
 
 @auth_router.post("/logout")
 async def logout(response: Response) -> dict[str, str]:
-    response.delete_cookie(key=AUTH_COOKIE_NAME, path="/")
+    secure_cookie, samesite = _get_cookie_settings()
+    response.delete_cookie(
+        key=AUTH_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite=samesite,
+        secure=secure_cookie,
+    )
     return {"status": "ok"}
 
 

@@ -64,6 +64,34 @@ class AuthUnitTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "signature"):
                     decode_access_token(token)
 
+    def test_validate_auth_configuration_in_production(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"APP_ENV": "production", "AUTH_SECRET": "", "JWT_SECRET": ""},
+            clear=False,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "AUTH_SECRET"):
+                auth.validate_auth_configuration()
+
+        with patch.dict(
+            os.environ,
+            {
+                "APP_ENV": "production",
+                "AUTH_SECRET": "change-me-to-a-long-random-secret",
+                "JWT_SECRET": "",
+            },
+            clear=False,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "AUTH_SECRET"):
+                auth.validate_auth_configuration()
+
+        with patch.dict(
+            os.environ,
+            {"APP_ENV": "production", "AUTH_SECRET": "super-strong-prod-secret"},
+            clear=False,
+        ):
+            auth.validate_auth_configuration()
+
 
 class AuthRoutesTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -161,6 +189,19 @@ class AuthRoutesTests(unittest.TestCase):
         self.assertEqual(second.status_code, 401)
         self.assertEqual(third.status_code, 429)
         self.assertIn("retry-after", third.headers)
+
+    def test_logout_clears_cookie_with_matching_cross_site_attributes(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"AUTH_COOKIE_SAMESITE": "none", "AUTH_COOKIE_SECURE": "true"},
+            clear=False,
+        ):
+            logout_response = self.client.post("/api/auth/logout")
+        self.assertEqual(logout_response.status_code, 200)
+        set_cookie = logout_response.headers.get("set-cookie", "")
+        self.assertIn(f"{AUTH_COOKIE_NAME}=", set_cookie)
+        self.assertIn("SameSite=none", set_cookie)
+        self.assertIn("Secure", set_cookie)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import asyncio
 import contextvars
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,7 +17,7 @@ from openai import OpenAIError
 from pymongo.errors import PyMongoError
 
 from . import db
-from .auth import auth_router
+from .auth import auth_router, validate_auth_configuration
 from .llm import LLMConfigurationError, LLMServiceError
 from .routes import map_llm_exception, router as sessions_router, rubrics_router
 
@@ -79,12 +80,20 @@ def _get_client_dist_dir() -> Path:
     return (BASE_DIR / "client" / "dist").resolve()
 
 
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    ensure_on_startup = (
-        os.getenv("MONGODB_ENSURE_INDEXES_ON_STARTUP", "true").strip().lower()
-        not in {"0", "false", "no", "off"}
-    )
+    validate_auth_configuration()
+    ensure_on_startup = _bool_env("MONGODB_ENSURE_INDEXES_ON_STARTUP", True)
     if ensure_on_startup and not application.dependency_overrides:
         await asyncio.to_thread(db.ensure_indexes)
     try:
@@ -93,7 +102,14 @@ async def lifespan(application: FastAPI):
         db.close_client()
 
 
-app = FastAPI(title=os.getenv("APP_NAME", "Terravyn API"), lifespan=lifespan)
+_enable_docs = _bool_env("ENABLE_API_DOCS", True)
+app = FastAPI(
+    title=os.getenv("APP_NAME", "Terravyn API"),
+    lifespan=lifespan,
+    docs_url="/docs" if _enable_docs else None,
+    redoc_url="/redoc" if _enable_docs else None,
+    openapi_url="/openapi.json" if _enable_docs else None,
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -108,13 +124,16 @@ app.add_middleware(
 @app.middleware("http")
 async def request_context_middleware(request: Request, call_next):
     incoming_id = request.headers.get("x-request-id", "").strip()
-    req_id = incoming_id if incoming_id and len(incoming_id) <= 64 else str(uuid4())
+    req_id = incoming_id if _REQUEST_ID_PATTERN.match(incoming_id) else str(uuid4())
     token = request_id_var.set(req_id)
     started_at = time.perf_counter()
     try:
         response = await call_next(request)
         duration_ms = (time.perf_counter() - started_at) * 1000
         response.headers["X-Request-ID"] = req_id
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         logger.info(
             "%s %s -> %d (%.1fms)",
             request.method,
