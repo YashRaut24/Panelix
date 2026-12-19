@@ -64,7 +64,7 @@ def _parse_cors_origins() -> list[str]:
     raw = os.getenv("CORS_ORIGINS")
     if raw is None or not raw.strip():
         return list(DEFAULT_CORS_ORIGINS)
-    origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+    origins = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip().rstrip("/")]
     return origins or list(DEFAULT_CORS_ORIGINS)
 
 
